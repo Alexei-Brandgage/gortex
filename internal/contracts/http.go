@@ -758,6 +758,12 @@ func (h *HTTPExtractor) extract(
 			contractID := fmt.Sprintf("http::%s::%s", method, normPath)
 
 			symbolID := findEnclosingSymbol(fileNodes, lineNum)
+			if pat.role == RoleConsumer {
+				// A wrapper seed fetch(`${base}${path}`) inside a closure
+				// binds to the function that owns `path`, so InlineWrappers
+				// follows that function's callers (http_fetch_wrapper.go).
+				symbolID = rebindWrapperSeedOwner(symbolID, fileNodes, lines, lineNum, lang, normPath, origNames)
+			}
 
 			// Provider patterns that also capture the handler identifier
 			// re-point SymbolID at the actual handler function in the
@@ -910,6 +916,10 @@ func (h *HTTPExtractor) extract(
 	if len(h.ClientAliases) > 0 && (lang == "typescript" || lang == "javascript") {
 		out = append(out, h.detectClientAliasConsumers(filePath, text, lines, fileNodes, lang, tree, fileConsts)...)
 	}
+
+	// fetch(param) / fetch(BASE + param) inside a function that owns param:
+	// seed it as an HTTP-client wrapper for InlineWrappers.
+	out = append(out, detectFetchWrapperSeeds(filePath, text, lines, fileNodes, lang, tree)...)
 
 	// Import-gated HTTP client-library consumers for the languages whose client
 	// surface is bound to a resolved import rather than a call-text substring
