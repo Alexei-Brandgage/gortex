@@ -21,6 +21,12 @@ var (
 	csharpRouteAttrRe    = regexp.MustCompile(`\[Route\(\s*"([^"]+)"\s*\)\]`)
 	csharpHTTPVerbAttrRe = regexp.MustCompile(`\[Http(?:Get|Post|Put|Delete|Patch|Head|Options)\b`)
 	csharpClassDeclRe    = regexp.MustCompile(`\bclass\s+(\w+)`)
+	// csharpBareVerbAttrRe matches an HTTP-verb attribute that carries no
+	// route template: `[HttpPost]`, `[HttpGet()]`, `[HttpPut(Name = "x")]`,
+	// `[HttpDelete(Order = 1)]`, alone or inside an attribute list such as
+	// `[Authorize, HttpPost]`. A positional template (`[HttpGet("{id}")]`)
+	// is excluded -- the httpPatterns regex already handles that form.
+	csharpBareVerbAttrRe = regexp.MustCompile(`[\[,]\s*Http(Get|Post|Put|Delete|Patch|Head|Options)(?:Attribute)?\s*(?:\(\s*(?:(?:Name|Order)\s*=[^)]*)?\))?\s*[\],]`)
 )
 
 // csController is a C# controller class's resolved class-level route prefix and
@@ -38,16 +44,29 @@ type csVerblessRoute struct {
 	line     int
 }
 
+// csBareVerbRoute is a method carrying a template-less HTTP-verb attribute
+// (`[HttpPost]`). Its route is the method-level [Route("...")] template when
+// one is present, else the controller's class-level route alone.
+type csBareVerbRoute struct {
+	method   string
+	template string
+	line     int // first line of the attribute block (the contract's line)
+	declLine int // the method declaration line (binds the action)
+}
+
 // csharpScanControllerRoutes walks the C# source once, returning each
 // controller class's class-level [Route(...)] prefix (with [controller]
-// expanded) and each method-level verb-less [Route("...")] site.
-func csharpScanControllerRoutes(lines []string, fileNodes []*graph.Node) ([]csController, []csVerblessRoute) {
+// expanded), each method-level verb-less [Route("...")] site, and each
+// method whose HTTP-verb attribute carries no template.
+func csharpScanControllerRoutes(lines []string, fileNodes []*graph.Node) ([]csController, []csVerblessRoute, []csBareVerbRoute) {
 	var controllers []csController
 	var verbless []csVerblessRoute
+	var bare []csBareVerbRoute
 	pendingRoute := ""
 	pendingVerb := false
+	var pendingBare []string
 	blockLine := -1
-	reset := func() { pendingRoute, pendingVerb, blockLine = "", false, -1 }
+	reset := func() { pendingRoute, pendingVerb, pendingBare, blockLine = "", false, nil, -1 }
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
 		if line == "" {
@@ -59,6 +78,12 @@ func csharpScanControllerRoutes(lines []string, fileNodes []*graph.Node) ([]csCo
 				blockLine = i
 			}
 			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			for _, bm := range csharpBareVerbAttrRe.FindAllStringSubmatch(line, -1) {
+				pendingBare = append(pendingBare, strings.ToUpper(bm[1]))
+				pendingVerb = true
+			}
 		}
 		if csharpHTTPVerbAttrRe.MatchString(line) {
 			pendingVerb = true
@@ -86,10 +111,18 @@ func csharpScanControllerRoutes(lines []string, fileNodes []*graph.Node) ([]csCo
 				ln = i
 			}
 			verbless = append(verbless, csVerblessRoute{template: pendingRoute, line: ln + 1})
+		} else if len(pendingBare) > 0 && strings.Contains(line, "(") {
+			ln := blockLine
+			if ln < 0 {
+				ln = i
+			}
+			for _, verb := range pendingBare {
+				bare = append(bare, csBareVerbRoute{method: verb, template: pendingRoute, line: ln + 1, declLine: i + 1})
+			}
 		}
 		reset()
 	}
-	return controllers, verbless
+	return controllers, verbless, bare
 }
 
 // csharpClassSpan returns the 1-based [start,end] line span of a class -- from
@@ -185,6 +218,52 @@ func (h *HTTPExtractor) csharpVerblessContracts(filePath string, lines []string,
 			Line:     vr.line,
 			Meta: map[string]any{
 				"method":    method,
+				"path":      normPath,
+				"framework": "aspnet",
+			},
+			Confidence: 0.9,
+		}
+		if len(origNames) > 0 {
+			c.Meta["path_param_names"] = origNames
+		}
+		EnrichHTTPContractWithTree(&c, lines, fileNodes, lang, tree)
+		out = append(out, c)
+	}
+	return out
+}
+
+// csharpBareVerbContracts materialises a route Contract for each template-less
+// HTTP-verb attribute: `[HttpPost]` under a controller's
+// `[Route("api/[controller]")]` is `POST /api/<controller>`, and
+// `[HttpGet]` + `[Route("search")]` on the method is `GET .../search`. A
+// method with no template anywhere -- no method-level [Route] and no
+// controller prefix -- is left to conventional routing, which this pass
+// cannot see, and is skipped.
+func (h *HTTPExtractor) csharpBareVerbContracts(filePath string, lines []string, fileNodes []*graph.Node, controllers []csController, bare []csBareVerbRoute, lang string, tree *parser.ParseTree) []Contract {
+	var out []Contract
+	for _, br := range bare {
+		// Bind through the declaration line: a method node's span may start
+		// at its signature rather than at its attribute block.
+		symbolID := findEnclosingSymbol(fileNodes, br.declLine)
+		if symbolID == "" {
+			symbolID = findEnclosingSymbol(fileNodes, br.line)
+		}
+		action := csharpActionName(fileNodes, br.declLine)
+		if br.template == "" && csharpControllerPrefixAt(controllers, br.line) == "" {
+			continue
+		}
+		path := csharpJoinControllerRoute(br.template, controllers, br.line, action)
+		path = csharpReplaceToken(path, "action", strings.ToLower(action))
+		normPath, origNames := NormalizeHTTPPathWithParams(path)
+		c := Contract{
+			ID:       fmt.Sprintf("http::%s::%s", br.method, normPath),
+			Type:     ContractHTTP,
+			Role:     RoleProvider,
+			SymbolID: symbolID,
+			FilePath: filePath,
+			Line:     br.line,
+			Meta: map[string]any{
+				"method":    br.method,
 				"path":      normPath,
 				"framework": "aspnet",
 			},

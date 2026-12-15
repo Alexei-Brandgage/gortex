@@ -660,8 +660,9 @@ func (h *HTTPExtractor) extract(
 	// [Route("...")] method routes. Scanned once, consumed below.
 	var csControllers []csController
 	var csVerbless []csVerblessRoute
+	var csBareVerbs []csBareVerbRoute
 	if lang == "csharp" {
-		csControllers, csVerbless = csharpScanControllerRoutes(lines, fileNodes)
+		csControllers, csVerbless, csBareVerbs = csharpScanControllerRoutes(lines, fileNodes)
 	}
 
 	// File-based routing, Django/DRF/Flask, Rails resources, Express/Fastify
@@ -889,6 +890,7 @@ func (h *HTTPExtractor) extract(
 	}
 
 	out = append(out, h.csharpVerblessContracts(filePath, lines, fileNodes, csControllers, csVerbless, lang, tree)...)
+	out = append(out, h.csharpBareVerbContracts(filePath, lines, fileNodes, csControllers, csBareVerbs, lang, tree)...)
 
 	// Structural framework route passes — Django/DRF/Flask, Rails resources,
 	// file-based routes, Express/Fastify object forms — run through the
