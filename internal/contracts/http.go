@@ -911,6 +911,10 @@ func (h *HTTPExtractor) extract(
 		out = append(out, h.detectClientAliasConsumers(filePath, text, lines, fileNodes, lang, tree, fileConsts)...)
 	}
 
+	// fetch(url) / axios.get(url) where url is a local bound once, earlier in
+	// scope, to a string or template literal (http_local_url.go).
+	out = append(out, detectLocalURLVarConsumers(filePath, text, lines, fileNodes, lang, tree, fileConsts)...)
+
 	// Import-gated HTTP client-library consumers for the languages whose client
 	// surface is bound to a resolved import rather than a call-text substring
 	// (python/rust/ruby/php/java/kotlin/scala). Runs after the regex / framework
