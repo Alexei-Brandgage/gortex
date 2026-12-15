@@ -88,6 +88,27 @@ func TestExtractFirstCallArg_ResolvesURLVarsAndBuilders(t *testing.T) {
 			wantValue: "${API}/items/${id}",
 		},
 
+		{
+			name:     "base plus forwarded path is a wrapper hop",
+			src:      "const get = async (path) => {\n  return api.request(`${cfg.apiUrl}${path}`, { headers });\n};\n",
+			line:     2,
+			wantKind: argBareParam,
+		},
+		{
+			name:      "base plus a literal segment and a param stays a literal",
+			src:       "const get = async (id) => {\n  return api.request(`${cfg.apiUrl}/items/${id}`);\n};\n",
+			line:      2,
+			wantKind:  argLiteral,
+			wantValue: "${cfg.apiUrl}/items/${id}",
+		},
+		{
+			name:      "a single hole after a literal slash stays a literal",
+			src:       "const get = async (id) => {\n  return api.request(`/${id}`);\n};\n",
+			line:      2,
+			wantKind:  argLiteral,
+			wantValue: "/${id}",
+		},
+
 		// Negative cases: the original classification is kept.
 		{
 			name:     "the caller's own parameter stays a wrapper hop",

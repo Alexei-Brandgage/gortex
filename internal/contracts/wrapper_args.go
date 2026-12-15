@@ -87,6 +87,12 @@ func extractFirstCallArg(src []byte, line int, wrapperName, lang string) extract
 		// inline fetch URL is simplified.
 		if kind == argLiteral {
 			value = simplifyTemplateURL(value)
+			// `${base}${path}` forwards the caller's path onto a base URL:
+			// the same shape that seeds a fetch wrapper, so the caller is
+			// a wrapper hop, not a leaf.
+			if baseThenParamRe.MatchString(value) {
+				kind, value = argBareParam, first
+			}
 		}
 	}
 	return extractedArg{
@@ -95,6 +101,10 @@ func extractFirstCallArg(src []byte, line int, wrapperName, lang string) extract
 		Method: findMethodProperty(rest),
 	}
 }
+
+// baseThenParamRe matches a template body that is a base-URL hole
+// followed directly by a single identifier hole: `${cfg.apiUrl}${path}`.
+var baseThenParamRe = regexp.MustCompile(`^\$\{[^{}]+\}\$\{\s*[A-Za-z_$][\w$]*\s*\}$`)
 
 // lineBounds returns the 0-based byte offsets of the start and end of
 // the given 1-based line. Returns -1 for lineStart if the line is out
