@@ -282,3 +282,178 @@ func hasConsumer(cs []Contract, method, path string) bool {
 	}
 	return false
 }
+
+// unityConsumers returns the consumer contracts minted by the UnityWebRequest
+// client library, keyed "METHOD path".
+func unityConsumers(cs []Contract) map[string]Contract {
+	out := map[string]Contract{}
+	for _, c := range clientConsumers(cs) {
+		if c.Meta["framework"] == "UnityWebRequest" {
+			out[c.Meta["method"].(string)+" "+c.Meta["path"].(string)] = c
+		}
+	}
+	return out
+}
+
+// TestClientLib_CSharp_UnityWebRequest_StaticFactories covers every Unity
+// factory that takes a URL first, including the Texture / AssetBundle /
+// Multimedia download helpers, and a named URL argument.
+func TestClientLib_CSharp_UnityWebRequest_StaticFactories(t *testing.T) {
+	src := []byte(`using UnityEngine;
+using UnityEngine.Networking;
+
+public class ApiClient : MonoBehaviour
+{
+    IEnumerator Run(WWWForm form, string body)
+    {
+        yield return UnityWebRequest.Get("/api/users").SendWebRequest();
+        yield return UnityWebRequest.Post("/api/users", form).SendWebRequest();
+        yield return UnityWebRequest.Put("/api/users/1", body).SendWebRequest();
+        yield return UnityWebRequest.Delete("/api/users/1").SendWebRequest();
+        yield return UnityWebRequest.Head("/api/health").SendWebRequest();
+        yield return UnityWebRequest.PostWwwForm("/api/login", body).SendWebRequest();
+        yield return UnityWebRequestTexture.GetTexture("/api/avatar").SendWebRequest();
+        yield return UnityWebRequestAssetBundle.GetAssetBundle("/api/bundle").SendWebRequest();
+        yield return UnityWebRequestMultimedia.GetAudioClip("/api/clip", AudioType.MPEG).SendWebRequest();
+        yield return UnityWebRequest.Get(uri: "/api/named").SendWebRequest();
+    }
+}
+`)
+	got := unityConsumers((&HTTPExtractor{}).Extract("ApiClient.cs", src, nil, nil))
+	want := []string{
+		"GET /api/users", "POST /api/users", "PUT /api/users/1", "DELETE /api/users/1",
+		"HEAD /api/health", "POST /api/login", "GET /api/avatar", "GET /api/bundle",
+		"GET /api/clip", "GET /api/named",
+	}
+	for _, key := range want {
+		if _, ok := got[key]; !ok {
+			t.Errorf("missing UnityWebRequest consumer %q, got %v", key, got)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("got %d UnityWebRequest consumers, want %d: %v", len(got), len(want), got)
+	}
+}
+
+// TestClientLib_CSharp_UnityWebRequest_Constructor covers
+// `new UnityWebRequest(url[, verb])` with no verb (GET), a string verb, a
+// kHttpVerb constant, and a verb only known at runtime (ANY).
+func TestClientLib_CSharp_UnityWebRequest_Constructor(t *testing.T) {
+	src := []byte(`using UnityEngine.Networking;
+
+class Client
+{
+    void Send(string verb)
+    {
+        var a = new UnityWebRequest("/api/a");
+        var b = new UnityWebRequest("/api/b", "PATCH");
+        var c = new UnityWebRequest("/api/c", UnityWebRequest.kHttpVerbPOST);
+        var d = new UnityWebRequest("/api/d", verb);
+    }
+}
+`)
+	got := unityConsumers((&HTTPExtractor{}).Extract("Client.cs", src, nil, nil))
+	for _, key := range []string{"GET /api/a", "PATCH /api/b", "POST /api/c", "ANY /api/d"} {
+		if _, ok := got[key]; !ok {
+			t.Errorf("missing UnityWebRequest consumer %q, got %v", key, got)
+		}
+	}
+}
+
+// TestClientLib_CSharp_UnityWebRequest_ConstBaseURL resolves an interpolated
+// URL whose base is a same-file const, and stamps the external host.
+func TestClientLib_CSharp_UnityWebRequest_ConstBaseURL(t *testing.T) {
+	src := []byte(`using UnityEngine.Networking;
+
+class Client
+{
+    const string BaseUrl = "https://api.example.com";
+
+    UnityWebRequest Fetch(int id)
+    {
+        return UnityWebRequest.Get($"{BaseUrl}/users/{id}");
+    }
+}
+`)
+	cs := (&HTTPExtractor{}).Extract("Client.cs", src, nil, nil)
+	got := unityConsumers(cs)
+	if len(got) != 1 {
+		t.Fatalf("want 1 UnityWebRequest consumer, got %v", routeSummaries(cs))
+	}
+	for _, c := range got {
+		assertMetaString(t, c, "method", "GET")
+		assertMetaString(t, c, "path", "/users/{p1}")
+		assertMetaString(t, c, "host", "api.example.com")
+	}
+}
+
+// TestClientLib_CSharp_UnityWebRequest_NoDuplicateHttpClient checks that a
+// literal-URL UnityWebRequest call is reported once, under UnityWebRequest,
+// while a real HttpClient call in the same file keeps its httpclient contract.
+func TestClientLib_CSharp_UnityWebRequest_NoDuplicateHttpClient(t *testing.T) {
+	src := []byte(`using System.Net.Http;
+using UnityEngine.Networking;
+
+class Client
+{
+    void Run(HttpClient http)
+    {
+        UnityWebRequest.Get("/api/users");
+        http.GetAsync("/api/orders");
+    }
+}
+`)
+	consumers := clientConsumers((&HTTPExtractor{}).Extract("Client.cs", src, nil, nil))
+	frameworks := map[string]string{}
+	for _, c := range consumers {
+		frameworks[c.Meta["path"].(string)] = c.Meta["framework"].(string)
+	}
+	if len(consumers) != 2 {
+		t.Fatalf("want 2 consumers, got %d: %v", len(consumers), frameworks)
+	}
+	if frameworks["/api/users"] != "UnityWebRequest" {
+		t.Errorf("/api/users framework = %q, want UnityWebRequest", frameworks["/api/users"])
+	}
+	if frameworks["/api/orders"] != "httpclient" {
+		t.Errorf("/api/orders framework = %q, want httpclient", frameworks["/api/orders"])
+	}
+}
+
+// TestClientLib_CSharp_UnityWebRequest_ImportGated checks that without
+// `using UnityEngine.Networking;` no UnityWebRequest consumer is minted, and
+// that an empty file mints nothing.
+func TestClientLib_CSharp_UnityWebRequest_ImportGated(t *testing.T) {
+	noImport := []byte(`class Client
+{
+    void Run(string url) { UnityWebRequest.Get(url); new UnityWebRequest(url, "POST"); }
+}
+`)
+	if got := unityConsumers((&HTTPExtractor{}).Extract("Client.cs", noImport, nil, nil)); len(got) != 0 {
+		t.Errorf("C# without the UnityEngine.Networking using must not mint a UnityWebRequest consumer, got %v", got)
+	}
+	if got := clientConsumers((&HTTPExtractor{}).Extract("Empty.cs", []byte{}, nil, nil)); len(got) != 0 {
+		t.Errorf("empty C# file must not mint a consumer, got %d", len(got))
+	}
+}
+
+// TestClientLib_CSharp_UnityWebRequest_NoRegexFalsePositive checks that a
+// Unity file which passes the C# prefilter only because it uses
+// UnityWebRequest does not also run the loose HttpClient regex, which would
+// read `EditorPrefs.GetString("key")` as a GET consumer.
+func TestClientLib_CSharp_UnityWebRequest_NoRegexFalsePositive(t *testing.T) {
+	src := []byte(`using UnityEditor;
+using UnityEngine.Networking;
+
+class WelcomeScreen
+{
+    void Load(string url)
+    {
+        bool seen = EditorPrefs.GetString("Splines.Info.version", "") != "";
+        using (var request = UnityWebRequest.Get(url)) { }
+    }
+}
+`)
+	if got := clientConsumers((&HTTPExtractor{}).Extract("WelcomeScreen.cs", src, nil, nil)); len(got) != 0 {
+		t.Errorf("want no consumers, got %v", routeSummaries(got))
+	}
+}

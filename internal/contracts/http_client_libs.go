@@ -7,6 +7,7 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/parser"
 	sitter "github.com/zzet/gortex/internal/parser/tsitter"
+	csharpsrc "github.com/zzet/gortex/internal/parser/tsitter/csharp"
 	javasrc "github.com/zzet/gortex/internal/parser/tsitter/java"
 	kotlinsrc "github.com/zzet/gortex/internal/parser/tsitter/kotlin"
 	phpsrc "github.com/zzet/gortex/internal/parser/tsitter/php"
@@ -20,7 +21,7 @@ import (
 //
 // This pass broadens HTTP *consumer* detection beyond the JS/TS axios/fetch
 // heuristics to the major client libraries of Python, Rust, Ruby, PHP, Java,
-// Kotlin and Scala. The defining constraint is PRECISION: a bare substring of
+// Kotlin and Scala, plus Unity's UnityWebRequest in C#. The defining constraint is PRECISION: a bare substring of
 // the call text (`requests.get(...)`, `client.get(...)`) is not enough — that
 // would flag a local variable named `requests`, a `surf::get` call (a library
 // we deliberately do not register), or any `obj.get(...)` accessor. Instead a
@@ -105,6 +106,16 @@ var httpClientLibraries = map[string][]clientLibrary{
 	"scala": {
 		{name: "sttp", importTokens: []string{"sttp.client", "sttp"}, modules: []string{"basicRequest", "quickRequest", "emptyRequest"}},
 	},
+	"csharp": {
+		// Unity's static factories (`UnityWebRequest.Get(url)`,
+		// `UnityWebRequestTexture.GetTexture(url)`) and the
+		// `new UnityWebRequest(url, verb)` constructor. The generic C#
+		// HttpClient regex in http.go also matches literal-URL
+		// `UnityWebRequest.Get("/x")`; Extract drops that duplicate.
+		{name: "UnityWebRequest", importTokens: []string{"UnityEngine.Networking"}, modules: []string{
+			"UnityWebRequest", "UnityWebRequestTexture", "UnityWebRequestAssetBundle", "UnityWebRequestMultimedia",
+		}},
+	},
 }
 
 // jvmHTTPClientLibraries is shared by Java and Kotlin (same import paths and
@@ -124,9 +135,11 @@ var jvmHTTPClientLibraries = []clientLibrary{
 // through to the generic request/exchange handling or are ignored.
 func httpClientVerb(method string) (string, bool) {
 	switch strings.ToLower(method) {
-	case "get", "getforobject", "getforentity", "getasync":
+	case "get", "getforobject", "getforentity", "getasync",
+		"gettexture", "getassetbundle", "getaudioclip": // Unity download-handler factories
 		return "GET", true
-	case "post", "postforobject", "postforentity", "postforlocation", "postasync":
+	case "post", "postforobject", "postforentity", "postforlocation", "postasync",
+		"postwwwform": // UnityWebRequest.PostWwwForm
 		return "POST", true
 	case "put", "putforobject", "putasync":
 		return "PUT", true
@@ -168,6 +181,7 @@ var clientLibAdapters = map[string]*clientLibAdapter{
 	"java":   {grammar: javasrc.GetLanguage, collectImports: javaImports, collectVarTypes: javaVarTypes, walkCalls: javaWalkCalls},
 	"kotlin": {grammar: kotlinsrc.GetLanguage, collectImports: kotlinImports, collectVarTypes: kotlinVarTypes, walkCalls: kotlinWalkCalls},
 	"scala":  {grammar: scalasrc.GetLanguage, collectImports: scalaImports, collectVarTypes: scalaVarTypes, walkCalls: scalaWalkCalls},
+	"csharp": {grammar: csharpsrc.GetLanguage, collectImports: csharpImports, collectVarTypes: csharpVarTypes, walkCalls: csharpWalkCalls},
 }
 
 // detectClientLibConsumers scans a non-Go source file for HTTP client-library
@@ -328,6 +342,15 @@ func clientCallTarget(method string, args []*sitter.Node, src []byte) (string, *
 	case "exchange":
 		// Spring RestTemplate exchange(url, HttpMethod.X, …) — URL first.
 		return "ANY", args[0]
+	case ".ctor":
+		// C# `new UnityWebRequest(url)` (GET) or `new UnityWebRequest(url, verb)`.
+		if len(args) == 1 {
+			return "GET", args[0]
+		}
+		if v := verbLiteral(args[1], src); v != "" {
+			return v, args[0]
+		}
+		return "ANY", args[0]
 	}
 	if hm, ok := httpClientVerb(method); ok {
 		return hm, args[0]
@@ -336,8 +359,8 @@ func clientCallTarget(method string, args []*sitter.Node, src []byte) (string, *
 }
 
 // verbLiteral extracts an HTTP verb from an argument node that may be a string
-// literal ("POST"), a Ruby symbol (:post), or a Rust/Java member like
-// Method::POST / HttpMethod.POST.
+// literal ("POST"), a Ruby symbol (:post), a Rust/Java member like
+// Method::POST / HttpMethod.POST, or a Unity UnityWebRequest.kHttpVerbPOST.
 func verbLiteral(n *sitter.Node, src []byte) string {
 	if n == nil {
 		return ""
@@ -348,6 +371,7 @@ func verbLiteral(n *sitter.Node, src []byte) string {
 	if i := strings.LastIndexAny(raw, ":."); i >= 0 {
 		raw = raw[i+1:] // Method::POST / HttpMethod.POST
 	}
+	raw = strings.TrimPrefix(raw, "kHttpVerb")
 	switch strings.ToUpper(raw) {
 	case "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS":
 		return strings.ToUpper(raw)
@@ -1029,6 +1053,70 @@ func scalaWalkCalls(root *sitter.Node, src []byte, emit clientCallEmitter) {
 		args := positionalArgs(n.ChildByFieldName("arguments"), nil)
 		emit(recv.Content(src), field.Content(src), args, nodeLine(n))
 	})
+}
+
+// ---------------------------------------------------------------------------
+// C#
+// ---------------------------------------------------------------------------
+
+// csharpImports returns the namespace of each `using` directive. For an alias
+// (`using Net = UnityEngine.Networking;`) the namespace is the last named child.
+func csharpImports(root *sitter.Node, src []byte) []string {
+	var out []string
+	walkNodes(root, func(n *sitter.Node) {
+		if n.Type() != "using_directive" || n.NamedChildCount() == 0 {
+			return
+		}
+		out = append(out, n.NamedChild(int(n.NamedChildCount())-1).Content(src))
+	})
+	return out
+}
+
+// csharpVarTypes returns nil: the only registered C# library is reached
+// through static factories and a constructor, never through a typed instance.
+func csharpVarTypes(*sitter.Node, []byte) map[string]string {
+	return nil
+}
+
+// csharpWalkCalls emits `Recv.Method(args)` invocations and `new Type(args)`
+// constructions. A construction is emitted with the method name ".ctor" (the
+// CLR's own name for a constructor) so clientCallTarget can read its
+// URL-then-verb argument order.
+func csharpWalkCalls(root *sitter.Node, src []byte, emit clientCallEmitter) {
+	walkNodes(root, func(n *sitter.Node) {
+		switch n.Type() {
+		case "invocation_expression":
+			fn := n.ChildByFieldName("function")
+			if fn == nil || fn.Type() != "member_access_expression" {
+				return
+			}
+			recv := fn.ChildByFieldName("expression")
+			name := fn.ChildByFieldName("name")
+			if recv == nil || name == nil {
+				return
+			}
+			emit(recv.Content(src), name.Content(src), csharpArgs(n.ChildByFieldName("arguments")), nodeLine(n))
+		case "object_creation_expression":
+			typ := n.ChildByFieldName("type")
+			if typ == nil {
+				return
+			}
+			emit(bareTypeName(typ.Content(src)), ".ctor", csharpArgs(n.ChildByFieldName("arguments")), nodeLine(n))
+		}
+	})
+}
+
+// csharpArgs unwraps each `argument` node to its value expression, which is the
+// last named child (a named argument `url: "/x"` carries the name first).
+func csharpArgs(argList *sitter.Node) []*sitter.Node {
+	var out []*sitter.Node
+	for _, arg := range positionalArgs(argList, nil) {
+		if arg.Type() == "argument" && arg.NamedChildCount() > 0 {
+			arg = arg.NamedChild(int(arg.NamedChildCount()) - 1)
+		}
+		out = append(out, arg)
+	}
+	return out
 }
 
 // findChildOfType returns the first named descendant of n with the given type,

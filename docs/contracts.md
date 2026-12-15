@@ -13,7 +13,7 @@ contracts {action: "check"}      # find mismatches and orphans
 
 | Contract type | Detection | Provider | Consumer |
 |--------------|-----------|----------|----------|
-| **HTTP routes** | Framework annotations (gin, Express, FastAPI, Spring, etc.) | Route handler | HTTP client calls (fetch, http.Get) |
+| **HTTP routes** | Framework annotations (gin, Express, FastAPI, Spring, etc.) | Route handler | HTTP client calls (fetch, http.Get, Unity's UnityWebRequest) |
 | **gRPC** | Proto service definitions | Service RPC | Client stub calls |
 | **GraphQL** | Schema type/field definitions | Schema | Query/mutation strings |
 | **Message topics** | Pub/sub patterns across Kafka, RabbitMQ, NATS, and Redis (`KindTopic` nodes, `produces_topic` / `consumes_topic` edges); dynamic topic names suppressed | Publish calls | Subscribe calls |

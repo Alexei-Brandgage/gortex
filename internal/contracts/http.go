@@ -628,6 +628,12 @@ func (h *HTTPExtractor) extract(
 	repoPrefix string,
 ) []Contract {
 	lang := detectLanguage(filePath)
+	// keptAliveForClientLibsOnly is set when the file failed the prefilter and
+	// survives only because it mentions a registered client library: then the
+	// import-gated client-library pass is the only one that can match, and
+	// running the loose regexes anyway mints false consumers (the C# `X.Get("…")`
+	// regex also matches Unity's `EditorPrefs.GetString("key")`).
+	keptAliveForClientLibsOnly := false
 	if markers, ok := httpPrefilterMarkers[lang]; ok && !srcHasAnyMarker(src, markers) {
 		// A configured client-alias call (e.g. apiGet) carries none of
 		// the fetch/axios/app. markers, so the prefilter would skip the
@@ -638,8 +644,11 @@ func (h *HTTPExtractor) extract(
 		// none of those markers either — their route is path/JSX-derived —
 		// so keep them alive too.
 		if !srcMentionsAnyAlias(src, h.ClientAliases) && !isFileBasedRouteFile(filePath) &&
-			!hasReactRouterMarkers(src) && !srcMentionsClientLib(src, httpClientLibraries[lang]) {
-			return nil
+			!hasReactRouterMarkers(src) {
+			if !srcMentionsClientLib(src, httpClientLibraries[lang]) {
+				return nil
+			}
+			keptAliveForClientLibsOnly = true
 		}
 	}
 
@@ -651,6 +660,14 @@ func (h *HTTPExtractor) extract(
 	sort.Slice(fileNodes, func(i, j int) bool {
 		return fileNodes[i].StartLine < fileNodes[j].StartLine
 	})
+
+	if keptAliveForClientLibsOnly {
+		out := h.detectClientLibConsumers(filePath, lang, src, lines, fileNodes, tree, store, repoPrefix, nil)
+		for i := range out {
+			stampHTTPRouteShape(out[i].Meta)
+		}
+		return out
+	}
 
 	var out []Contract
 	fileConsts := &sameFileURLConsts{text: text}
@@ -913,9 +930,14 @@ func (h *HTTPExtractor) extract(
 
 	// Import-gated HTTP client-library consumers for the languages whose client
 	// surface is bound to a resolved import rather than a call-text substring
-	// (python/rust/ruby/php/java/kotlin/scala). Runs after the regex / framework
-	// passes so the canonical contract IDs match the provider side.
-	out = append(out, h.detectClientLibConsumers(filePath, lang, src, lines, fileNodes, tree, store, repoPrefix, fileConsts)...)
+	// (python/rust/ruby/php/java/kotlin/scala, and UnityWebRequest in C#). Runs
+	// after the regex / framework passes so the canonical contract IDs match the
+	// provider side.
+	clientLibConsumers := h.detectClientLibConsumers(filePath, lang, src, lines, fileNodes, tree, store, repoPrefix, fileConsts)
+	if lang == "csharp" {
+		out = dropShadowedHTTPClientConsumers(out, clientLibConsumers)
+	}
+	out = append(out, clientLibConsumers...)
 
 	// Preserve the developer-written path and stamp the per-reference route
 	// kind on every HTTP contract.
@@ -926,6 +948,30 @@ func (h *HTTPExtractor) extract(
 	}
 
 	return out
+}
+
+// dropShadowedHTTPClientConsumers removes the C# HttpClient regex consumers
+// that the import-gated pass also found at the same line and contract ID. The
+// regex matches any `X.Get("/path")`, so a literal-URL
+// `UnityWebRequest.Get("/path")` would otherwise be reported twice, once
+// mislabelled as httpclient.
+func dropShadowedHTTPClientConsumers(contracts, clientLibConsumers []Contract) []Contract {
+	if len(clientLibConsumers) == 0 {
+		return contracts
+	}
+	found := map[string]bool{}
+	for _, c := range clientLibConsumers {
+		found[fmt.Sprintf("%s@%d", c.ID, c.Line)] = true
+	}
+	kept := contracts[:0]
+	for _, c := range contracts {
+		isRegexHTTPClient := c.Role == RoleConsumer && c.Meta["framework"] == "httpclient"
+		if isRegexHTTPClient && found[fmt.Sprintf("%s@%d", c.ID, c.Line)] {
+			continue
+		}
+		kept = append(kept, c)
+	}
+	return kept
 }
 
 // RouteKindForPath classifies a normalized route path by its shape: a
