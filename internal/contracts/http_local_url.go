@@ -152,6 +152,20 @@ func resolveLocalURLLiteral(text, ident string, callAt int) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	// `'…' + '…'` chains of literals only (a long URL split over lines)
+	// are still one literal value.
+	for {
+		k := skipJSSpace(text, litEnd)
+		if k >= len(text) || text[k] != '+' {
+			break
+		}
+		more, moreEnd, ok := scanJSStringLiteral(text, skipJSSpace(text, k+1))
+		if !ok {
+			return "", false
+		}
+		lit += more
+		litEnd = moreEnd
+	}
 	// The literal must be the whole initializer: `const u = '/a' + x` is
 	// an expression, not a literal.
 	rest := strings.TrimLeft(text[litEnd:], " \t")
@@ -297,6 +311,10 @@ func balancedCallArgs(text string, openParen int) (string, bool) {
 // templateHoleIdentRe finds identifier tokens inside a template hole.
 var templateHoleIdentRe = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
 
+// queryTailHoleRe matches a template hole expression that yields a query
+// string: it contains a string or template literal starting with `?`.
+var queryTailHoleRe = regexp.MustCompile("[\"'`]\\?")
+
 // simplifyTemplateURL rewrites a URL literal into the shape the path
 // normaliser understands:
 //
@@ -335,6 +353,11 @@ func simplifyTemplateURL(raw string) string {
 			}
 			expr := strings.TrimSpace(raw[i+2 : j])
 			leading := strings.Trim(b.String(), "/") == ""
+			if !leading && queryTailHoleRe.MatchString(expr) {
+				// `${qs ? `?${qs}` : ''}` appends an optional query
+				// string: the route ends here.
+				break
+			}
 			switch {
 			case isSimpleParamIdent(expr):
 				b.WriteString("${" + expr + "}")

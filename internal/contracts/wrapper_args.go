@@ -73,9 +73,25 @@ func extractFirstCallArg(src []byte, line int, wrapperName, lang string) extract
 	argsText := string(src[argStart:end])
 
 	first, rest := splitFirstArg(argsText)
+	kind := classifyArg(first, lang)
+	value := unquoteIfLiteral(first)
+	if isJSFamilyLang(lang) {
+		// A local URL variable or a same-file URL builder is as good as
+		// a literal when its value is unambiguous.
+		if kind != argLiteral {
+			if lit, ok := resolveJSWrapperArg(string(src), first, lineStart+loc[0]); ok {
+				kind, value = argLiteral, lit
+			}
+		}
+		// Drop the query string and name expression holes the way an
+		// inline fetch URL is simplified.
+		if kind == argLiteral {
+			value = simplifyTemplateURL(value)
+		}
+	}
 	return extractedArg{
-		Kind:   classifyArg(first, lang),
-		Value:  unquoteIfLiteral(first),
+		Kind:   kind,
+		Value:  value,
 		Method: findMethodProperty(rest),
 	}
 }
