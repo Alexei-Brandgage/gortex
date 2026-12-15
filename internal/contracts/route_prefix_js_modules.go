@@ -48,14 +48,18 @@ type JSFuncSpan struct {
 	End   int
 }
 
-// JSPluginMount is one `register(plugin, { prefix })` call. Spec is the
-// module the plugin comes from ("" for a function in the same file) and
-// Export the plugin's name there ("default" for a default export).
+// JSPluginMount is one Fastify `register(plugin, { prefix })` or Express
+// `use('/prefix', ..., router)` call. Spec is the module the mounted
+// plugin/router comes from ("" for one in the same file) and Export its
+// name there ("default" for a default export). Receiver is the object the
+// call is made on (`app` in app.use), which is how a mount made at the top
+// level of an Express router file chains onto that router's own mount.
 type JSPluginMount struct {
-	Spec   string
-	Export string
-	Prefix string
-	Line   int
+	Spec     string
+	Export   string
+	Prefix   string
+	Line     int
+	Receiver string
 }
 
 // jsModuleFacts is the JS/TS module portion of RouterFacts.
@@ -83,6 +87,12 @@ var (
 	jsNamedDefaultRE = regexp.MustCompile(`(?m)(?:\bexport\s+default|\bmodule\.exports\s*=)\s*(?:async\s+function\s+|function\s+)?([A-Za-z_$][\w$]*)\s*(?:[;(\n]|$)`)
 	// X.register(
 	jsRegisterCallRE = regexp.MustCompile(`\b[A-Za-z_$][\w$]*\.register\s*\(`)
+	// X.use('/prefix', ...)
+	jsUseCallRE = regexp.MustCompile(`\b([A-Za-z_$][\w$]*)\.use\s*\(\s*["'\x60]`)
+	// a leading string-literal argument (the Express mount path)
+	jsLeadingStringRE = regexp.MustCompile(`^["'\x60]([^"'\x60$]*)["'\x60]$`)
+	// factory(...) -- a router built by calling a function
+	jsFactoryCallRE = regexp.MustCompile(`^([A-Za-z_$][\w$]*)\s*\(`)
 	// prefix: '/api'
 	jsPrefixPropRE = regexp.MustCompile(`\bprefix\s*:\s*["'\x60]([^"'\x60$]*)["'\x60]`)
 	// require('m') / import('m') as a register argument
@@ -186,6 +196,52 @@ func extractJSModuleFacts(text string) jsModuleFacts {
 		}
 		f.mounts = append(f.mounts, mount)
 	}
+	// Express: app.use('/api/users', auth, userRoutes). The last argument
+	// is the mounted router: an imported binding, require('./x') inline, a
+	// same-file router variable, or a router factory call.
+	for _, loc := range jsUseCallRE.FindAllStringSubmatchIndex(text, -1) {
+		open := strings.IndexByte(text[loc[0]:], '(') + loc[0]
+		closeIdx := balancedCloseParen(src, open)
+		if closeIdx < 0 {
+			continue
+		}
+		var args []string
+		for rest := text[open+1 : closeIdx]; strings.TrimSpace(rest) != ""; {
+			var a string
+			a, rest = splitFirstArg(rest)
+			args = append(args, a)
+		}
+		if len(args) < 2 {
+			continue
+		}
+		pm := jsLeadingStringRE.FindStringSubmatch(args[0])
+		if pm == nil {
+			continue
+		}
+		mount := JSPluginMount{
+			Prefix:   cleanPrefix(pm[1]),
+			Line:     lineOfOffset(text, loc[0]),
+			Receiver: text[loc[2]:loc[3]],
+		}
+		ref := args[len(args)-1]
+		if m := jsInlineModuleRE.FindStringSubmatch(ref); m != nil {
+			mount.Spec, mount.Export = m[1], "default"
+		} else {
+			if m := jsFactoryCallRE.FindStringSubmatch(ref); m != nil && strings.HasSuffix(ref, ")") {
+				ref = m[1]
+			}
+			if !jsModIdentRE.MatchString(ref) {
+				continue
+			}
+			if b, ok := f.bindings[ref]; ok {
+				mount.Spec, mount.Export = b.Spec, b.Export
+			} else {
+				mount.Export = ref
+			}
+		}
+		f.mounts = append(f.mounts, mount)
+	}
+
 	sort.Slice(f.funcs, func(i, j int) bool {
 		if f.funcs[i].Start != f.funcs[j].Start {
 			return f.funcs[i].Start < f.funcs[j].Start
@@ -409,6 +465,11 @@ func jsModulePluginPrefixes(paths []string, facts map[string]RouterFacts) map[js
 			var parent jsPluginKey
 			if enc := innermostJSFunc(f.JSFuncs, m.Line, m.Export); enc != nil {
 				parent = jsPluginKey{file: file, fn: enc.Name}
+			} else if m.Receiver != "" {
+				// A top-level router.use('/x', child) in a router file:
+				// the child sits under wherever this file's router is
+				// mounted.
+				parent = jsPluginKey{file: file, fn: m.Receiver}
 			}
 			key := jsPluginKey{file: target, fn: fn}
 			edges[key] = append(edges[key], edge{prefix: m.Prefix, parent: parent})
@@ -451,9 +512,12 @@ func jsModulePluginPrefixes(paths []string, facts map[string]RouterFacts) map[js
 
 // jsPluginPrefixForRoute returns the prefix of the innermost mounted plugin
 // function enclosing a route line, walking outward so a route nested in a
-// helper inside the plugin still inherits it.
-func jsPluginPrefixForRoute(file string, line int, f RouterFacts, plugins map[jsPluginKey]string) (string, bool) {
-	if len(plugins) == 0 || len(f.JSFuncs) == 0 {
+// helper inside the plugin still inherits it. Failing that, a route declared
+// on a receiver that is itself a mounted router (`router.post(...)` in a file
+// whose `module.exports = router` is mounted with app.use) takes that
+// router's prefix.
+func jsPluginPrefixForRoute(file string, line int, receiver string, f RouterFacts, plugins map[jsPluginKey]string) (string, bool) {
+	if len(plugins) == 0 {
 		return "", false
 	}
 	var enclosing []JSFuncSpan
@@ -464,6 +528,11 @@ func jsPluginPrefixForRoute(file string, line int, f RouterFacts, plugins map[js
 	}
 	for i := len(enclosing) - 1; i >= 0; i-- {
 		if p, ok := plugins[jsPluginKey{file: file, fn: enclosing[i].Name}]; ok {
+			return p, true
+		}
+	}
+	if receiver != "" {
+		if p, ok := plugins[jsPluginKey{file: file, fn: receiver}]; ok {
 			return p, true
 		}
 	}

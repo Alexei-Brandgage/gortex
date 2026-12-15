@@ -33,10 +33,12 @@ import (
 //     include_router(var, prefix=...) mounts, including nested includes
 //     (a router included into an already-included router → prefixes
 //     chain) and a missing prefix (no-op join).
-//   - Express (partial): app.use('/api', router) mounts joined onto
-//     routes declared on a receiver named app/router. Limited by the
-//     existing express regex, which only recognises those two receiver
-//     names.
+//   - Express: app.use('/api', authRoutes) mounts resolved through the
+//     mounted identifier's require/import to the route file, whose
+//     exported router (or router factory) takes the prefix whatever the
+//     variables are called; nested router.use mounts chain. Falls back to
+//     the receiver-name join (app/router) when no module resolves. Route
+//     detection itself still only recognises app/router receivers.
 //   - Fastify: register(plugin, { prefix }) mounts resolved through the
 //     plugin's import (static, dynamic or require) to the plugin function
 //     in its own file, with nested registers chained
@@ -628,8 +630,9 @@ func prefixForRoute(
 	line := f.lineFacts(c.Line)
 	if framework == "express" || framework == "fastify" {
 		// A route inside a Fastify plugin function mounted with
-		// register(plugin, { prefix }), resolved through its import.
-		if p, ok := jsPluginPrefixForRoute(c.FilePath, c.Line, f, jsPlugins); ok {
+		// register(plugin, { prefix }), or on an Express router mounted
+		// with app.use('/prefix', router), resolved through its import.
+		if p, ok := jsPluginPrefixForRoute(c.FilePath, c.Line, line.Receivers["express"], f, jsPlugins); ok {
 			return p
 		}
 	}

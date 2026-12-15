@@ -154,6 +154,7 @@ func (f RouterFacts) Clone() RouterFacts {
 		mounts := make([]JSPluginMount, len(f.JSMounts))
 		for i, m := range f.JSMounts {
 			m.Spec, m.Export, m.Prefix = strings.Clone(m.Spec), strings.Clone(m.Export), strings.Clone(m.Prefix)
+			m.Receiver = strings.Clone(m.Receiver)
 			mounts[i] = m
 		}
 		f.JSMounts = mounts
