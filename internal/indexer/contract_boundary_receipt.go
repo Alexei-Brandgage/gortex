@@ -17,8 +17,10 @@ import (
 // v2 adds the Java parameter-candidate inputs used by Spring bean linkage.
 // v3 restricts non-Go by-name handler inputs to callable functions/methods and
 // separates explicit provider SymbolID attribution from trail name aliases.
+// v4 adds wrapper call-site inputs: the literal-argument call sites the HTTP
+// wrapper walk reads, so editing one reruns the analysis that inlines it.
 // Old accepted baselines must be reconstructed before they can be reused.
-const contractBoundaryReceiptVersion = "contract-boundary-v3"
+const contractBoundaryReceiptVersion = "contract-boundary-v4"
 
 // Both receipt producers and consumers use the same accepted policy identity.
 // Omitting default projection and parser options preserves the ordinary identity.
@@ -54,6 +56,10 @@ type contractBoundaryReceipt struct {
 	LookupKeys     []string                     `json:"lookup_keys,omitempty"`
 	MatcherInputs  map[string]string            `json:"matcher_inputs,omitempty"`
 	MountInputs    string                       `json:"mount_inputs,omitempty"`
+	// WrapperCalls digests the file's literal-argument call sites. A file
+	// that calls an HTTP client wrapper owns the inlined consumer of each
+	// such call, yet emits no record of its own to observe the edit.
+	WrapperCalls string `json:"wrapper_calls,omitempty"`
 }
 
 // No graph reader is reachable from this collector. The source and extraction
@@ -285,6 +291,19 @@ func (idx *Indexer) collectContractBoundaryReceipt(ctx context.Context, path, la
 	if contractSourceNeedsFullRefresh(path, language, src) || ((language == "typescript" || language == "javascript") && strings.Contains(string(src), "@Module")) {
 		receipt.MountInputs = receipt.Source
 	}
+	var calls []contracts.CallSite
+	for _, edge := range result.Edges {
+		if edge != nil && edge.Kind == graph.EdgeCalls && edge.To != "" {
+			calls = append(calls, contracts.CallSite{Target: edge.To, Line: edge.Line})
+		}
+	}
+	if sites := contracts.WrapperCallSiteInputs(src, language, calls); len(sites) > 0 {
+		encoded, err := json.Marshal(sites)
+		if err != nil {
+			return contractBoundaryReceipt{}, err
+		}
+		receipt.WrapperCalls = contractInputHash(encoded)
+	}
 	for group := range groups {
 		receipt.Groups = append(receipt.Groups, group)
 	}
@@ -390,13 +409,16 @@ func diffContractBoundaryReceipts(old, current *contractBoundaryReceipt) contrac
 	oldHandlers, newHandlers := map[string]string{}, map[string]string{}
 	oldProduced, newProduced := map[string]string{}, map[string]string{}
 	oldMount, newMount := "", ""
+	oldCalls, newCalls := "", ""
 	if old != nil {
+		oldCalls = old.WrapperCalls
 		oldRecords = old.Records
 		oldHandlers = old.HandlerInputs
 		oldProduced = old.ProducedInputs
 		oldMount = old.MountInputs
 	}
 	if current != nil {
+		newCalls = current.WrapperCalls
 		newRecords = current.Records
 		newHandlers = current.HandlerInputs
 		newProduced = current.ProducedInputs
@@ -413,6 +435,12 @@ func diffContractBoundaryReceipts(old, current *contractBoundaryReceipt) contrac
 	if oldMount != newMount {
 		out.Scope.Unknown = true
 		out.Scope.Causes = append(out.Scope.Causes, "mount_inputs_changed")
+	}
+	if oldCalls != newCalls {
+		// The inlined consumers live in the enrichment round, which reads
+		// the wrapper's callers across files.
+		out.Scope.Unknown = true
+		out.Scope.Causes = append(out.Scope.Causes, "wrapper_calls_changed")
 	}
 	produced := make(map[string]struct{})
 	for k := range oldProduced {

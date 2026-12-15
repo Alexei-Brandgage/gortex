@@ -222,6 +222,7 @@ const (
 	contractReadSeeds               = "seeds"
 	contractReadLivePaths           = "live_paths"
 	contractReadEndpoints           = "endpoints"
+	contractReadCallers             = "callers"
 )
 
 // contractRecordedRead is one read the ledger facade answered: what was
@@ -431,6 +432,9 @@ func (m contractMoves) depends(path string, read contractRecordedRead) bool {
 		args = args[:min(1, len(args))]
 	case contractReadIDs, contractReadConstants, contractReadEndpoints:
 		prefix = "id:"
+	case contractReadCallers:
+		// A file that now calls one of the asked symbols declares it.
+		prefix = "calls:"
 	case contractReadFile, contractReadFileNodes, contractReadExtractionFile:
 		prefix = "path:"
 	default:
@@ -493,6 +497,9 @@ func contractDeclarationOf(path string, nodes []*graph.Node, edges []*graph.Edge
 		if edge.Kind == graph.EdgeCalls && edge.Meta["via"] == "spring.Bean" {
 			d.seeding = true
 		}
+		if edge.Kind == graph.EdgeCalls && edge.To != "" {
+			d.keys["calls:"+edge.To] = true
+		}
 	}
 	return d
 }
@@ -524,6 +531,9 @@ func (m contractMoves) affected(read contractRecordedRead) bool {
 		args = args[:min(1, len(args))]
 	case contractReadIDs, contractReadConstants, contractReadEndpoints:
 		prefix = "id:"
+	case contractReadCallers:
+		// A file that now calls one of the asked symbols declares it.
+		prefix = "calls:"
 	case contractReadFile, contractReadFileNodes, contractReadExtractionFile:
 		prefix = "path:"
 	default:
@@ -1666,6 +1676,10 @@ func (c *contractConvergence) extract(idx *Indexer, evidence *contractFollowupEv
 			unit.seedEdges = append(unit.seedEdges, edge)
 			sources[edge.From] = true
 		}
+		if edge != nil && edge.Kind == graph.EdgeCalls && edge.To != "" {
+			// A callers read of edge.To (the wrapper walk) depends on it.
+			unit.declared = append(unit.declared, "calls:"+edge.To)
+		}
 	}
 	for _, node := range nodes {
 		if node != nil && sources[node.ID] {
@@ -2562,6 +2576,8 @@ func (c *contractConvergence) ask(evidence *contractFollowupEvidence, read contr
 		return c.livePathsOf(read.args[0]), nil
 	case contractReadEndpoints:
 		return c.endpointRows(evidence, read.args)
+	case contractReadCallers:
+		return evidence.callerEdges(read.args)
 	}
 	return nil, fmt.Errorf("contract followup: unreplayable read %s", read.kind)
 }
@@ -3616,6 +3632,23 @@ func (c *contractConvergence) enrichFrom(r0 ContractFollowupScan, clock uint64) 
 				return false, fmt.Errorf("contract followup: unencodable router result")
 			}
 			routerProofs = append(routerProofs, contractRouterProof{repo: repo, records: before, digest: digest})
+		}
+		// Expand HTTP client wrappers (a helper that forwards its path
+		// parameter to fetch/axios/...) into one consumer per literal call
+		// site. Every read goes through the ledger: the caller edges as a
+		// callers read, the caller nodes as id reads, the source bytes
+		// through the pinned reader.
+		for _, inlined := range contracts.WrapperCallerContracts(local, contractWrapperGraph{evidence}, func(n *graph.Node) ([]byte, bool) {
+			data, err := reader.read(n.FilePath)
+			if err != nil {
+				idx.rememberContractInputError(err)
+				return nil, false
+			}
+			return data, data != nil
+		}) {
+			if inlined.RepoPrefix == repo {
+				local.Add(inlined)
+			}
 		}
 		contracts.BindSpringConfig(evidence, contracts.SpringConfigScope{RepoPrefix: repo, RepoRoot: idx.rootPath, WorkspaceID: idx.workspaceID, ReadSource: func(path string) ([]byte, error) {
 			data, err := reader.read(path)
