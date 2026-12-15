@@ -186,3 +186,24 @@ func TestSimplifyTemplateURL(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectLanguage_ModuleExtensions(t *testing.T) {
+	cases := map[string]string{
+		"functions/sync/index.mjs": "javascript",
+		"lib/legacy.cjs":           "javascript",
+		"src/server.mts":           "typescript",
+		"src/config.cts":           "typescript",
+	}
+	for file, want := range cases {
+		if got := detectLanguage(file); got != want {
+			t.Errorf("detectLanguage(%q) = %q, want %q", file, got, want)
+		}
+	}
+	src := "export const handler = async (id) => {\n" +
+		"  const url = `${process.env.API_URL}/api/items/${id}`;\n" +
+		"  return fetch(url);\n" +
+		"};\n"
+	if got := localURLConsumerIDs(t, "functions/sync/index.mjs", src); len(got) != 1 || got[0] != "http::GET::/api/items/{p1}" {
+		t.Errorf("index.mjs consumers = %v", got)
+	}
+}

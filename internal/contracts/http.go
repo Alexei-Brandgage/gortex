@@ -978,9 +978,11 @@ func detectLanguage(filePath string) string {
 	switch {
 	case strings.HasSuffix(filePath, ".go"):
 		return "go"
-	case strings.HasSuffix(filePath, ".ts"), strings.HasSuffix(filePath, ".tsx"):
+	case strings.HasSuffix(filePath, ".ts"), strings.HasSuffix(filePath, ".tsx"),
+		strings.HasSuffix(filePath, ".mts"), strings.HasSuffix(filePath, ".cts"):
 		return "typescript"
-	case strings.HasSuffix(filePath, ".js"), strings.HasSuffix(filePath, ".jsx"):
+	case strings.HasSuffix(filePath, ".js"), strings.HasSuffix(filePath, ".jsx"),
+		strings.HasSuffix(filePath, ".mjs"), strings.HasSuffix(filePath, ".cjs"):
 		return "javascript"
 	case strings.HasSuffix(filePath, ".py"):
 		return "python"
