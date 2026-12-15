@@ -37,6 +37,10 @@ import (
 //     routes declared on a receiver named app/router. Limited by the
 //     existing express regex, which only recognises those two receiver
 //     names.
+//   - Fastify: register(plugin, { prefix }) mounts resolved through the
+//     plugin's import (static, dynamic or require) to the plugin function
+//     in its own file, with nested registers chained
+//     (route_prefix_js_modules.go).
 //   - NestJS (partial): @Controller('cats') class prefix joined onto
 //     the class's @Get('x') routes (single-file). Cross-module
 //     RouterModule.register prefixes are out of scope.
@@ -54,6 +58,7 @@ var routePrefixFrameworks = map[string]bool{
 	"fastapi/flask": true, // FastAPI APIRouter / include_router
 	"flask":         true, // Flask Blueprint url_prefix
 	"express":       true, // Express app.use mounts
+	"fastify":       true, // Fastify register(plugin, { prefix }) mounts
 	"nestjs":        true, // NestJS @Controller class prefix
 	"gin/echo/chi":  true, // gin RouterGroup .Group chains
 	"spring":        true, // Spring class-level @RequestMapping
@@ -256,6 +261,12 @@ type RouterFacts struct {
 	ControllerClass  string
 	LineCount        int
 	Lines            []RouterLineFacts
+	// JS/TS module facts (route_prefix_js_modules.go): named function
+	// spans, the default export's name ("*" when anonymous) and the
+	// register(plugin, { prefix }) mounts made in this file.
+	JSFuncs         []JSFuncSpan
+	JSDefaultExport string
+	JSMounts        []JSPluginMount
 }
 
 // RouterLineFacts records source-derived route context at a one-based line.
@@ -394,6 +405,11 @@ func RouterFileFacts(filePath string, src []byte) RouterFacts {
 	f.MountParent = detachRouterMap(f.MountParent)
 	f.LineCount = strings.Count(text, "\n") + 1
 	f.Lines = routerLineFacts(text)
+	if isJSModuleFile(filePath) {
+		jm := extractJSModuleFacts(text)
+		f.JSFuncs, f.JSDefaultExport, f.JSMounts = jm.funcs, jm.defExp, jm.mounts
+		f = f.Clone() // detach the regex-sliced strings from text
+	}
 	return f
 }
 
@@ -457,6 +473,7 @@ func JoinRouterPrefixFacts(reg *Registry, facts map[string]RouterFacts) {
 	}
 
 	nestModulePrefix := joinNestModuleFacts(paths, facts)
+	jsPlugins := jsModulePluginPrefixes(paths, facts)
 
 	// chainPrefix resolves the full mount prefix for a router var,
 	// walking parent includes so a router mounted into a router
@@ -512,7 +529,7 @@ func JoinRouterPrefixFacts(reg *Registry, facts map[string]RouterFacts) {
 			continue
 		}
 
-		prefix := prefixForRoute(c, fw, facts, globalSelf, globalMount, selfConflict, mountConflict, chainPrefix, nestModulePrefix)
+		prefix := prefixForRoute(c, fw, facts, globalSelf, globalMount, selfConflict, mountConflict, chainPrefix, nestModulePrefix, jsPlugins)
 		if prefix == "" {
 			continue
 		}
@@ -532,7 +549,7 @@ func JoinRouterPrefixFacts(reg *Registry, facts map[string]RouterFacts) {
 			if joined, _ := items[i].Meta[routePrefixJoinedMeta].(bool); joined {
 				continue
 			}
-			rp := prefixForRoute(items[i], ifw, facts, globalSelf, globalMount, selfConflict, mountConflict, chainPrefix, nestModulePrefix)
+			rp := prefixForRoute(items[i], ifw, facts, globalSelf, globalMount, selfConflict, mountConflict, chainPrefix, nestModulePrefix, jsPlugins)
 			if rp == "" {
 				continue
 			}
@@ -605,9 +622,17 @@ func prefixForRoute(
 	selfConflict, mountConflict map[string]bool,
 	chainPrefix func(string, map[string]bool) string,
 	nestModulePrefix map[string]string,
+	jsPlugins map[jsPluginKey]string,
 ) string {
 	f := facts[c.FilePath]
 	line := f.lineFacts(c.Line)
+	if framework == "express" || framework == "fastify" {
+		// A route inside a Fastify plugin function mounted with
+		// register(plugin, { prefix }), resolved through its import.
+		if p, ok := jsPluginPrefixForRoute(c.FilePath, c.Line, f, jsPlugins); ok {
+			return p
+		}
+	}
 	switch framework {
 	case "fastapi/flask", "flask", "express":
 		varName := line.Receivers[framework]
