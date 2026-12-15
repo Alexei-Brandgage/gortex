@@ -65,6 +65,38 @@ func TestNextRouteExtraction(t *testing.T) {
 		"GET /")
 }
 
+// TestNextPagesRouterNeedsDefaultExport pins that a pages/ module is a
+// Next.js route only when it has the default export Next.js routes through.
+// Plain per-page scripts of a non-Next site that live in a pages/ folder
+// must not mint routes (or label the repo Next.js).
+func TestNextPagesRouterNeedsDefaultExport(t *testing.T) {
+	assertRoutes(t, "pages/about.jsx",
+		"const About = () => null;\nexport { About as default };",
+		"GET /about")
+	assertRoutes(t, "pages/legal.tsx",
+		"export { default } from '../components/Legal';",
+		"GET /legal")
+	assertRoutes(t, "pages/api/ping.js",
+		"module.exports = (req, res) => res.end('ok');",
+		"GET /api/ping")
+
+	for _, tc := range []struct{ path, src string }{
+		{"assets/js/events/pages/agenda.js",
+			"import { initCalendar } from '../calendar';\ndocument.addEventListener('DOMContentLoaded', () => initCalendar());\n"},
+		{"web/pages/dashboard.ts",
+			"export function mountDashboard(el: HTMLElement) { el.textContent = 'hi'; }\n"},
+		{"pages/helpers.js",
+			"// a helper module with named exports only\nexport const helper = () => 'x';\n"},
+	} {
+		h := &HTTPExtractor{}
+		for _, c := range h.Extract(tc.path, []byte(tc.src), nil, nil) {
+			if fw, _ := c.Meta["framework"].(string); fw == "nextjs" {
+				t.Errorf("%s: unexpected nextjs route %s", tc.path, c.ID)
+			}
+		}
+	}
+}
+
 // TestNuxtRouteExtraction proves Nuxt routing: server/api modules (with a
 // `.get.ts` method suffix and the /api prefix) and pages/*.vue page routes.
 func TestNuxtRouteExtraction(t *testing.T) {
