@@ -254,6 +254,7 @@ func (h *HTTPExtractor) detectClientLibConsumers(
 			return
 		}
 		path, unresolvedBase, handled := resolveInterpolatedClientURL(urlArg, src, fileConsts, filePath, repoPrefix, store)
+		viaMember := ""
 		if !handled {
 			var resolvedOK bool
 			path, resolvedOK = ResolveEndpointArg(urlArg, src, filePath, repoPrefix, store, true)
@@ -262,10 +263,18 @@ func (h *HTTPExtractor) detectClientLibConsumers(
 					path, resolvedOK = v, true
 				}
 			}
+			if resolvedOK && path != "" {
+				path, unresolvedBase = resolveLeadingTemplateURL(path, fileConsts)
+			} else if lang == "csharp" {
+				// A URL held in a field / property, possibly declared in
+				// another file (`new UnityWebRequest(config.EventsUrl)`).
+				// The value is already base-stripped, so it skips the
+				// caller-file template lookup above.
+				path, viaMember, unresolvedBase, resolvedOK = resolveMemberURLArg(urlArg, src, filePath, repoPrefix, store)
+			}
 			if !resolvedOK || path == "" {
 				return
 			}
-			path, unresolvedBase = resolveLeadingTemplateURL(path, fileConsts)
 		}
 		if path == "" {
 			return
@@ -306,6 +315,10 @@ func (h *HTTPExtractor) detectClientLibConsumers(
 				"framework": libName,
 			},
 			Confidence: 0.9,
+		}
+		if viaMember != "" {
+			c.Meta["url_member"] = viaMember
+			c.Confidence = memberURLConfidence
 		}
 		stampHTTPClientHost(c.Meta, host)
 		if len(origNames) > 0 {

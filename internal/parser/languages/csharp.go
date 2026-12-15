@@ -1243,6 +1243,10 @@ func (e *CSharpExtractor) extractCSharp(filePath string, src []byte) (*parser.Ex
 
 	captureMediatRDispatch(result, root, filePath, src, funcBytes, funcLines)
 
+	// Single-string fields / properties → Meta["string_value"], so an HTTP
+	// call in another file can resolve a URL read through the member.
+	stampCSharpMemberStringValues(root, src, filePath, result)
+
 	return result, hadError, nil
 }
 
