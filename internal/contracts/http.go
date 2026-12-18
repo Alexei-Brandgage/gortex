@@ -128,7 +128,7 @@ var httpPatterns = []httpPattern{
 
 	// ---- TS/JS providers ----
 	{
-		re:         regexp.MustCompile(`(?:app|router)\.(get|post|put|delete|patch|head|options|all)\(\s*["'` + "`" + `]([^"'` + "`" + `]+)["'` + "`" + `]\s*(?:,\s*(\w+))?`),
+		re:         regexp.MustCompile(`(?:app|router)\.(get|post|put|delete|patch|head|options|all)\s*\(\s*["'` + "`" + `]([^"'` + "`" + `]+)["'` + "`" + `]\s*(?:,\s*(\w+))?`),
 		role:       RoleProvider,
 		methodGrp:  1,
 		pathGrp:    2,
@@ -140,7 +140,7 @@ var httpPatterns = []httpPattern{
 	{
 		// Fastify instance verbs (the instance is conventionally `fastify`,
 		// which the express receiver set does not cover).
-		re:         regexp.MustCompile(`fastify\.(get|post|put|delete|patch|head|options|all)\(\s*["'` + "`" + `]([^"'` + "`" + `]+)["'` + "`" + `]\s*(?:,\s*(\w+))?`),
+		re:         regexp.MustCompile(`fastify\.(get|post|put|delete|patch|head|options|all)\s*\(\s*["'` + "`" + `]([^"'` + "`" + `]+)["'` + "`" + `]\s*(?:,\s*(\w+))?`),
 		role:       RoleProvider,
 		methodGrp:  1,
 		pathGrp:    2,
@@ -151,7 +151,7 @@ var httpPatterns = []httpPattern{
 	},
 	{
 		// Koa-router's `.del` alias for DELETE (express uses `.delete`).
-		re:         regexp.MustCompile(`(?:router|app)\.del\(\s*["'` + "`" + `]([^"'` + "`" + `]+)["'` + "`" + `]\s*(?:,\s*(\w+))?`),
+		re:         regexp.MustCompile(`(?:router|app)\.del\s*\(\s*["'` + "`" + `]([^"'` + "`" + `]+)["'` + "`" + `]\s*(?:,\s*(\w+))?`),
 		role:       RoleProvider,
 		method:     "DELETE",
 		pathGrp:    1,
@@ -686,6 +686,10 @@ func (h *HTTPExtractor) extract(
 		}
 	}
 
+	// TypeScript route registrations may carry type arguments between the
+	// verb and '(' (`app.get<{ Params: P }>('/x', ...)`); the provider
+	// patterns run over a copy with those lists blanked, same offsets.
+	jsRouteText := ""
 	for _, pat := range httpPatterns {
 		if !patternMatchesLang(pat, lang) {
 			continue
@@ -700,7 +704,14 @@ func (h *HTTPExtractor) extract(
 		if lang == "go" && tree != nil && tree.Tree() != nil && pat.role == RoleProvider {
 			continue
 		}
-		for _, m := range pat.re.FindAllStringSubmatchIndex(text, -1) {
+		scan := text
+		if pat.role == RoleProvider && (lang == "typescript" || lang == "javascript") {
+			if jsRouteText == "" {
+				jsRouteText = blankJSRouteTypeArgs(text)
+			}
+			scan = jsRouteText
+		}
+		for _, m := range pat.re.FindAllStringSubmatchIndex(scan, -1) {
 			lineNum := lineAtOffset(lines, m[0])
 			method := pat.method
 			path := ""
