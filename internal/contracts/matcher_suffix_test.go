@@ -163,3 +163,48 @@ func TestWrapperPropagatesBaseDropped(t *testing.T) {
 		t.Fatalf("inlined caller should carry base_dropped: %+v", added)
 	}
 }
+
+func TestWrapperResolvesCallerPathConstant(t *testing.T) {
+	client := []byte("export async function apiRequest(endpoint, options = {}) {\n  return fetch(`${config.apiUrl}${endpoint}`, options);\n}\n")
+	caller := []byte("const BASE = '/mock-show';\nexport function listAttendees(slug) {\n  return apiRequest(`${BASE}/shows/${slug}/attendees`);\n}\n")
+	reg := NewRegistry()
+	for _, c := range (&HTTPExtractor{}).Extract("web/api.js", client, baseSpanFn("web/api.js", "apiRequest", 1, 3), nil) {
+		c.WorkspaceID, c.ProjectID = "ws", "shop"
+		reg.Add(c)
+	}
+	g := graph.New()
+	g.AddNode(&graph.Node{ID: "web/api.js::apiRequest", Name: "apiRequest", Kind: graph.KindFunction, FilePath: "web/api.js", StartLine: 1, EndLine: 3})
+	g.AddNode(&graph.Node{ID: "web/shows.js::listAttendees", Name: "listAttendees", Kind: graph.KindFunction, FilePath: "web/shows.js", StartLine: 2, EndLine: 4, Language: "javascript", WorkspaceID: "ws", ProjectID: "shop"})
+	g.AddEdge(&graph.Edge{From: "web/shows.js::listAttendees", To: "web/api.js::apiRequest", Kind: graph.EdgeCalls, Line: 3})
+	read := func(n *graph.Node) ([]byte, bool) {
+		if n.FilePath == "web/shows.js" {
+			return caller, true
+		}
+		return client, true
+	}
+	added := InlineWrappers(reg, g, read)
+	if len(added) != 1 || added[0].ID != "http::GET::/mock-show/shows/{p1}/attendees" {
+		t.Fatalf("caller path constant not substituted: %+v", added)
+	}
+	// Another service's /api/shows/{id}/attendees must not take it by suffix.
+	reg.Add(httpContract("http::GET::/api/shows/{p1}/attendees", RoleProvider, "metrics", "reads.ts", nil))
+	if links := suffixLinks(Match(reg)); len(links) != 0 {
+		t.Fatalf("unexpected suffix links: %v", links)
+	}
+}
+
+func TestResolveLeadingPathConst(t *testing.T) {
+	src := []byte("const A = '/a/';\nlet B = \"/b\";\nconst C = '/c1';\nconst C = '/c2';\nconst U = 'https://x';\n")
+	for in, want := range map[string]string{
+		"${A}/x":       "/a/x",
+		"${B}/y/${id}": "/b/y/${id}",
+		"${C}/z":       "${C}/z",
+		"${U}/w":       "${U}/w",
+		"${D}/v":       "${D}/v",
+		"/plain":       "/plain",
+	} {
+		if got := resolveLeadingPathConst(in, src); got != want {
+			t.Errorf("resolveLeadingPathConst(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

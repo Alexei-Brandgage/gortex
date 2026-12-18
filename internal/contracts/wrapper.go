@@ -126,7 +126,8 @@ func inlineWrappers(reg *Registry, g graph.Store, read SourceReader, allowedFile
 					if method == "" {
 						method = "GET"
 					}
-					path, origNames := NormalizeHTTPPathWithParams(arg.Value)
+					argURL := resolveLeadingPathConst(arg.Value, src)
+					path, origNames := NormalizeHTTPPathWithParams(argURL)
 					meta := map[string]any{
 						"method":    method,
 						"path":      path,
@@ -136,7 +137,7 @@ func inlineWrappers(reg *Registry, g graph.Store, read SourceReader, allowedFile
 					if len(origNames) > 0 {
 						meta["path_param_names"] = origNames
 					}
-					if w.BaseDropped || urlHasDroppedBase(arg.Value) {
+					if w.BaseDropped || urlHasDroppedBase(argURL) {
 						meta[MetaBaseDropped] = true
 					}
 					c := Contract{
