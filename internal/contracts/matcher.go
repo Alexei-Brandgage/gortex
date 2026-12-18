@@ -14,7 +14,14 @@ type CrossLink struct {
 	Provider   Contract `json:"provider"`
 	Consumer   Contract `json:"consumer"`
 	CrossRepo  bool     `json:"cross_repo"`
+	// Match says how the pair was made: empty for an exact contract ID,
+	// MatchSuffix for a base-dropped consumer paired by a unique path
+	// suffix (see joinBaseDroppedSuffix). ContractID is the provider's.
+	Match string `json:"match,omitempty"`
 }
+
+// MatchSuffix marks a CrossLink made by joinBaseDroppedSuffix.
+const MatchSuffix = "suffix"
 
 // MatchResult holds the output of a matching pass.
 type MatchResult struct {
@@ -165,6 +172,11 @@ func Match(reg *Registry) MatchResult {
 		}
 	}
 
+	var providerList []Contract
+	for _, provs := range providers {
+		providerList = append(providerList, provs...)
+	}
+	joinBaseDroppedSuffix(&result, providerList)
 	joinRPCCanonical(&result)
 	joinTRPCCanonical(&result)
 

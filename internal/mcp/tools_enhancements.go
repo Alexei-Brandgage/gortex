@@ -5539,6 +5539,9 @@ func (s *Server) handleCheckContracts(ctx context.Context, req mcp.CallToolReque
 			if m.CrossRepo {
 				cross = " [cross-repo]"
 			}
+			if m.Match == contracts.MatchSuffix {
+				cross += " [suffix: " + m.Consumer.ID + "]"
+			}
 			provRepo := m.Provider.RepoPrefix
 			consRepo := m.Consumer.RepoPrefix
 			if provRepo == "" {

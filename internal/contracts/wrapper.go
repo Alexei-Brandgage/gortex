@@ -136,6 +136,9 @@ func inlineWrappers(reg *Registry, g graph.Store, read SourceReader, allowedFile
 					if len(origNames) > 0 {
 						meta["path_param_names"] = origNames
 					}
+					if w.BaseDropped || urlHasDroppedBase(arg.Value) {
+						meta[MetaBaseDropped] = true
+					}
 					c := Contract{
 						ID:         fmt.Sprintf("http::%s::%s", method, path),
 						Type:       ContractHTTP,
@@ -167,7 +170,7 @@ func inlineWrappers(reg *Registry, g graph.Store, read SourceReader, allowedFile
 				case argBareParam:
 					if !seen[caller.ID] {
 						seen[caller.ID] = true
-						next = append(next, wrapperInfo{SymbolID: caller.ID})
+						next = append(next, wrapperInfo{SymbolID: caller.ID, BaseDropped: w.BaseDropped})
 					}
 				}
 			}
@@ -181,6 +184,9 @@ func inlineWrappers(reg *Registry, g graph.Store, read SourceReader, allowedFile
 // wrapperInfo is the minimal record carried through BFS passes.
 type wrapperInfo struct {
 	SymbolID string
+	// BaseDropped: the wrapper prefixes an unresolved base to the path it
+	// forwards, so its callers' literal paths lack that base's prefix.
+	BaseDropped bool
 }
 
 func enrichInlinedWrapperContractWithFileNodes(c *Contract, caller *graph.Node, src []byte, fileNodes []*graph.Node) {
@@ -212,7 +218,7 @@ func seedWrappers(reg *Registry) []wrapperInfo {
 		if !isWrapperPath(path) {
 			continue
 		}
-		out = append(out, wrapperInfo{SymbolID: c.SymbolID})
+		out = append(out, wrapperInfo{SymbolID: c.SymbolID, BaseDropped: IsBaseDropped(c)})
 	}
 	return out
 }
