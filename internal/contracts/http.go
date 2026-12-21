@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"sort"
@@ -638,12 +639,19 @@ func (h *HTTPExtractor) extract(
 		// none of those markers either — their route is path/JSX-derived —
 		// so keep them alive too.
 		if !srcMentionsAnyAlias(src, h.ClientAliases) && !isFileBasedRouteFile(filePath) &&
-			!hasReactRouterMarkers(src) && !srcMentionsClientLib(src, httpClientLibraries[lang]) {
+			!hasReactRouterMarkers(src) && !srcMentionsClientLib(src, httpClientLibraries[lang]) &&
+			!((lang == "typescript" || lang == "javascript") && srcMayHaveFetchAlias(src)) {
 			return nil
 		}
 	}
 
 	text := string(src)
+	// Calls through a local name bound to the global fetch (an injected
+	// fetchImpl with a fetch fallback) are rewritten in place to `fetch(`
+	// so every fetch consumer pass below sees them.
+	if (lang == "typescript" || lang == "javascript") && bytes.Contains(src, []byte("fetch")) {
+		text, _ = rewriteFetchAliasCalls(text)
+	}
 	lines := strings.Split(text, "\n")
 
 	// Pre-sort file nodes by start line for enclosing-function lookup.
