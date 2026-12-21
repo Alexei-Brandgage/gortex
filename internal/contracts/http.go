@@ -707,6 +707,7 @@ func (h *HTTPExtractor) extract(
 	// more generic consumer pattern must skip a call site an earlier one
 	// claimed, or one call mints two consumers with different methods.
 	claimedConsumerSites := map[int]bool{}
+	var textBytes []byte // lazily built for balanced-paren scans
 
 	for _, pat := range httpPatterns {
 		if !patternMatchesLang(pat, lang) {
@@ -745,6 +746,24 @@ func (h *HTTPExtractor) extract(
 
 			if pat.methodGrp > 0 {
 				method = strings.ToUpper(text[m[pat.methodGrp*2]:m[pat.methodGrp*2+1]])
+			}
+			confidence := pat.confidence
+			// The explicit-method fetch regex stops at the first ')' inside
+			// the options object, so `{ body: JSON.stringify(x), method:
+			// 'POST' }` falls through to the generic fetch pattern, which
+			// assumes GET. Read the call's balanced argument list instead.
+			if pat.role == RoleConsumer && pat.framework == "fetch" && pat.methodGrp == 0 {
+				if textBytes == nil {
+					textBytes = []byte(text)
+				}
+				if open := strings.IndexByte(text[m[0]:m[1]], '('); open >= 0 {
+					if end := balancedCloseParen(textBytes, m[0]+open); end > 0 {
+						_, opts := splitFirstArg(text[m[0]+open+1 : end])
+						if v := findMethodProperty(opts); httpVerbs[v] {
+							method, confidence = v, 0.9
+						}
+					}
+				}
 			}
 			path = text[m[pat.pathGrp*2]:m[pat.pathGrp*2+1]]
 
@@ -918,7 +937,7 @@ func (h *HTTPExtractor) extract(
 				FilePath:   filePath,
 				Line:       lineNum,
 				Meta:       meta,
-				Confidence: pat.confidence,
+				Confidence: confidence,
 			}
 
 			// Second pass: pull request/response types, query params,
