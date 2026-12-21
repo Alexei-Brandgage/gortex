@@ -73,12 +73,38 @@ func extractFirstCallArg(src []byte, line int, wrapperName, lang string) extract
 	argsText := string(src[argStart:end])
 
 	first, rest := splitFirstArg(argsText)
+	kind := classifyArg(first, lang)
+	value := unquoteIfLiteral(first)
+	if isJSFamilyLang(lang) {
+		// A local URL variable or a same-file URL builder is as good as
+		// a literal when its value is unambiguous.
+		if kind != argLiteral {
+			if lit, ok := resolveJSWrapperArg(string(src), first, lineStart+loc[0]); ok {
+				kind, value = argLiteral, lit
+			}
+		}
+		// Drop the query string and name expression holes the way an
+		// inline fetch URL is simplified.
+		if kind == argLiteral {
+			value = simplifyTemplateURL(value)
+			// `${base}${path}` forwards the caller's path onto a base URL:
+			// the same shape that seeds a fetch wrapper, so the caller is
+			// a wrapper hop, not a leaf.
+			if baseThenParamRe.MatchString(value) {
+				kind, value = argBareParam, first
+			}
+		}
+	}
 	return extractedArg{
-		Kind:   classifyArg(first, lang),
-		Value:  unquoteIfLiteral(first),
+		Kind:   kind,
+		Value:  value,
 		Method: findMethodProperty(rest),
 	}
 }
+
+// baseThenParamRe matches a template body that is a base-URL hole
+// followed directly by a single identifier hole: `${cfg.apiUrl}${path}`.
+var baseThenParamRe = regexp.MustCompile(`^\$\{[^{}]+\}\$\{\s*[A-Za-z_$][\w$]*\s*\}$`)
 
 // lineBounds returns the 0-based byte offsets of the start and end of
 // the given 1-based line. Returns -1 for lineStart if the line is out

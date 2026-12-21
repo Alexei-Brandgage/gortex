@@ -932,6 +932,10 @@ func (h *HTTPExtractor) extract(
 		out = append(out, h.detectClientAliasConsumers(filePath, text, lines, fileNodes, lang, tree, fileConsts)...)
 	}
 
+	// fetch(url) / axios.get(url) where url is a local bound once, earlier in
+	// scope, to a string or template literal (http_local_url.go).
+	out = append(out, detectLocalURLVarConsumers(filePath, text, lines, fileNodes, lang, tree, fileConsts)...)
+
 	// Import-gated HTTP client-library consumers for the languages whose client
 	// surface is bound to a resolved import rather than a call-text substring
 	// (python/rust/ruby/php/java/kotlin/scala). Runs after the regex / framework
@@ -995,9 +999,11 @@ func detectLanguage(filePath string) string {
 	switch {
 	case strings.HasSuffix(filePath, ".go"):
 		return "go"
-	case strings.HasSuffix(filePath, ".ts"), strings.HasSuffix(filePath, ".tsx"):
+	case strings.HasSuffix(filePath, ".ts"), strings.HasSuffix(filePath, ".tsx"),
+		strings.HasSuffix(filePath, ".mts"), strings.HasSuffix(filePath, ".cts"):
 		return "typescript"
-	case strings.HasSuffix(filePath, ".js"), strings.HasSuffix(filePath, ".jsx"):
+	case strings.HasSuffix(filePath, ".js"), strings.HasSuffix(filePath, ".jsx"),
+		strings.HasSuffix(filePath, ".mjs"), strings.HasSuffix(filePath, ".cjs"):
 		return "javascript"
 	case strings.HasSuffix(filePath, ".py"):
 		return "python"
