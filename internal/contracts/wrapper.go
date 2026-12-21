@@ -39,6 +39,27 @@ type SourceReader func(n *graph.Node) ([]byte, bool)
 // hands in is rebuilt on every ReconcileContractEdges call, so mutations
 // to it don't survive between invocations).
 func InlineWrappers(reg *Registry, g graph.Store, read SourceReader) []Contract {
+	if g == nil {
+		return nil
+	}
+	return commitWrapperContracts(reg, g, inlineWrappers(reg, g, read, nil))
+}
+
+// WrapperGraph is the read surface the wrapper walk needs: the incoming
+// call edges of the wrapper symbols, the caller nodes, and the callers'
+// file nodes for schema enrichment. graph.Store satisfies it; the
+// contract-analysis runtime supplies a read-recording facade instead.
+type WrapperGraph interface {
+	GetInEdgesByNodeIDs(ids []string) map[string][]*graph.Edge
+	GetNodesByIDs(ids []string) map[string]*graph.Node
+	GetFileNodesByPaths(paths []string) map[string][]*graph.Node
+}
+
+// WrapperCallerContracts runs the same wrapper walk as InlineWrappers but
+// only returns the per-caller consumer contracts: it adds nothing to reg
+// and writes nothing to the graph. The contract-analysis runtime uses it,
+// since that pipeline owns its registry and projects contracts itself.
+func WrapperCallerContracts(reg *Registry, g WrapperGraph, read SourceReader) []Contract {
 	return inlineWrappers(reg, g, read, nil)
 }
 
@@ -56,10 +77,23 @@ func InlineWrappersForFiles(reg *Registry, g graph.Store, read SourceReader, fil
 	if len(allowed) == 0 {
 		return nil
 	}
-	return inlineWrappers(reg, g, read, allowed)
+	if g == nil {
+		return nil
+	}
+	return commitWrapperContracts(reg, g, inlineWrappers(reg, g, read, allowed))
 }
 
-func inlineWrappers(reg *Registry, g graph.Store, read SourceReader, allowedFiles map[string]struct{}) []Contract {
+// commitWrapperContracts adds the walk's contracts to reg and mirrors them
+// into the graph, as the legacy reconcile pass expects.
+func commitWrapperContracts(reg *Registry, g graph.Store, added []Contract) []Contract {
+	for _, c := range added {
+		reg.Add(c)
+	}
+	commitInlinedContractsToGraph(g, added)
+	return added
+}
+
+func inlineWrappers(reg *Registry, g WrapperGraph, read SourceReader, allowedFiles map[string]struct{}) []Contract {
 	if reg == nil || g == nil || read == nil {
 		return nil
 	}
@@ -166,7 +200,6 @@ func inlineWrappers(reg *Registry, g graph.Store, read SourceReader, allowedFile
 					// this the dashboard shows "not declared on this
 					// side" for every wrapper-routed call site.
 					enrichInlinedWrapperContractWithFileNodes(&c, caller, src, fileNodes[caller.FilePath])
-					reg.Add(c)
 					added = append(added, c)
 				case argBareParam:
 					if !seen[caller.ID] {
@@ -178,7 +211,6 @@ func inlineWrappers(reg *Registry, g graph.Store, read SourceReader, allowedFile
 		}
 		wrappers = next
 	}
-	commitInlinedContractsToGraph(g, added)
 	return added
 }
 
