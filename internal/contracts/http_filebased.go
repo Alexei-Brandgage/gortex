@@ -49,6 +49,11 @@ type fileRoute struct {
 // route module: `export async function GET`, `export const POST = ...`.
 var exportedHTTPMethodRE = regexp.MustCompile(`(?m)export\s+(?:async\s+)?(?:function|const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ALL)\b`)
 
+// jsDefaultExportRE matches a JS/TS module's default export:
+// `export default …`, `export { X as default }`, `export { default } from …`
+// or a CommonJS `module.exports =`.
+var jsDefaultExportRE = regexp.MustCompile(`(?m)(?:^|[;\s])export\s+default\b|export\s*\{[^}]*\b(?:as\s+default|default)\b|(?:^|[;\s])module\.exports\s*=`)
+
 // nuxtMethodSuffixRE matches a Nuxt server-route method suffix: `users.get.ts`.
 var nuxtMethodSuffixRE = regexp.MustCompile(`\.(get|post|put|patch|delete|head|options)$`)
 
@@ -165,6 +170,13 @@ func deriveFileRoutes(filePath, text string) []fileRoute {
 
 	// Next.js pages router: pages/**/*.{tsx,ts,jsx,js}, skipping framework files.
 	case strings.Contains(norm, "/pages/") && isJSFamily(ext) && !strings.HasPrefix(stem, "_"):
+		// Next.js routes a pages/ module only through its default export
+		// (the page component or the API handler). A plain script module
+		// that happens to live in a pages/ folder — per-page bundles of a
+		// server-rendered site, say — is not a route.
+		if !jsDefaultExportRE.MatchString(text) {
+			return nil
+		}
 		rel, _ := afterSegment(norm, "pages")
 		rp := fileToRoutePath(rel)
 		if strings.HasPrefix(rp, "/api") {
