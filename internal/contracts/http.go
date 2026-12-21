@@ -686,6 +686,14 @@ func (h *HTTPExtractor) extract(
 		}
 	}
 
+	// claimedConsumerSites records the start offset of every call site a
+	// consumer pattern has already matched. Patterns are ordered specific →
+	// generic (e.g. fetch-with-`method:` before plain fetch, which assumes
+	// GET), and both match from the same `fetch(` offset — so a later,
+	// more generic consumer pattern must skip a call site an earlier one
+	// claimed, or one call mints two consumers with different methods.
+	claimedConsumerSites := map[int]bool{}
+
 	for _, pat := range httpPatterns {
 		if !patternMatchesLang(pat, lang) {
 			continue
@@ -701,6 +709,15 @@ func (h *HTTPExtractor) extract(
 			continue
 		}
 		for _, m := range pat.re.FindAllStringSubmatchIndex(text, -1) {
+			if pat.role == RoleConsumer {
+				if claimedConsumerSites[m[0]] {
+					continue
+				}
+				// Claimed on match, before any filtering below: a later
+				// pattern sees the same literal and would apply the same
+				// filters, so it must not get a second attempt either.
+				claimedConsumerSites[m[0]] = true
+			}
 			lineNum := lineAtOffset(lines, m[0])
 			method := pat.method
 			path := ""
