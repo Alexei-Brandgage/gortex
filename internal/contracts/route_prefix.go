@@ -155,8 +155,9 @@ var jsUseMountRE = regexp.MustCompile(`\b(\w+)\.use\(\s*["'` + "`" + `]([^"'` + 
 
 // jsRouteReceiverRE recovers the receiver from an express route line,
 // e.g. `router.get('/users', h)` → "router". Mirrors the express
-// provider pattern's (?:app|router) anchor.
-var jsRouteReceiverRE = regexp.MustCompile(`\b(app|router)\.(?:get|post|put|delete|patch|head|options|all)\(`)
+// provider pattern's (?:app|router) anchor. A TypeScript type-argument list
+// may sit between the verb and '(' (`router.get<{ Params: P }>(`).
+var jsRouteReceiverRE = regexp.MustCompile(`\b(app|router)\.(?:get|post|put|delete|patch|head|options|all)\s*[(<]`)
 
 // --- NestJS -----------------------------------------------------------------
 
