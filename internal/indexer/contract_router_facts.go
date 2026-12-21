@@ -50,7 +50,7 @@ func contractRouterEligible(reg *contracts.Registry) bool {
 			continue
 		}
 		switch record.Meta["framework"] {
-		case "fastapi/flask", "express", "nestjs":
+		case "fastapi/flask", "express", "fastify", "nestjs":
 			return true
 		}
 	}

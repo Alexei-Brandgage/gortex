@@ -9166,7 +9166,7 @@ func (idx *Indexer) routerPrefixScanFiles(reg *contracts.Registry) []string {
 			continue
 		}
 		switch fw, _ := c.Meta["framework"].(string); fw {
-		case "fastapi/flask", "express", "nestjs":
+		case "fastapi/flask", "express", "fastify", "nestjs":
 			eligible = true
 		}
 		if eligible {

@@ -128,6 +128,8 @@ var httpPatterns = []httpPattern{
 	},
 
 	// ---- TS/JS providers ----
+	// (fastifyImportRE / expressImportRE relabel the shared app/router
+	// pattern below for Fastify files.)
 	{
 		re:         regexp.MustCompile(`(?:app|router)\.(get|post|put|delete|patch|head|options|all)\s*\(\s*["'` + "`" + `]([^"'` + "`" + `]+)["'` + "`" + `]\s*(?:,\s*(\w+))?`),
 		role:       RoleProvider,
@@ -709,6 +711,18 @@ func (h *HTTPExtractor) extract(
 	claimedConsumerSites := map[int]bool{}
 	var textBytes []byte // lazily built for balanced-paren scans
 
+	// The shared app/router verb pattern is labelled express; a file that
+	// imports Fastify (and not Express) registers Fastify routes. Only the
+	// reported label changes; prefix resolution still treats both alike.
+	fastifyFile := (lang == "typescript" || lang == "javascript") &&
+		fastifyImportRE.MatchString(text) && !expressImportRE.MatchString(text)
+	routeFramework := func(fw string) string {
+		if fw == "express" && fastifyFile {
+			return "fastify"
+		}
+		return fw
+	}
+
 	for _, pat := range httpPatterns {
 		if !patternMatchesLang(pat, lang) {
 			continue
@@ -893,7 +907,7 @@ func (h *HTTPExtractor) extract(
 			meta := map[string]any{
 				"method":    method,
 				"path":      normPath,
-				"framework": pat.framework,
+				"framework": routeFramework(pat.framework),
 			}
 			if pat.role == RoleConsumer {
 				stampHTTPClientHost(meta, consumerHost)
@@ -1287,3 +1301,8 @@ func findInnermostResolvableHandler(fileNodes []*graph.Node, trail string) strin
 	}
 	return best
 }
+
+var (
+	fastifyImportRE = regexp.MustCompile(`from\s+['"](?:fastify|@fastify/[\w-]+)['"]|require\(\s*['"](?:fastify|@fastify/[\w-]+)['"]\s*\)|\bFastifyInstance\b`)
+	expressImportRE = regexp.MustCompile(`from\s+['"]express['"]|require\(\s*['"]express['"]\s*\)`)
+)
