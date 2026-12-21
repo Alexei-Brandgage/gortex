@@ -141,5 +141,23 @@ func (f RouterFacts) Clone() RouterFacts {
 		lines[i] = line
 	}
 	f.Lines = lines
+	if f.JSFuncs != nil {
+		funcs := make([]JSFuncSpan, len(f.JSFuncs))
+		for i, fn := range f.JSFuncs {
+			fn.Name = strings.Clone(fn.Name)
+			funcs[i] = fn
+		}
+		f.JSFuncs = funcs
+	}
+	f.JSDefaultExport = strings.Clone(f.JSDefaultExport)
+	if f.JSMounts != nil {
+		mounts := make([]JSPluginMount, len(f.JSMounts))
+		for i, m := range f.JSMounts {
+			m.Spec, m.Export, m.Prefix = strings.Clone(m.Spec), strings.Clone(m.Export), strings.Clone(m.Prefix)
+			m.Receiver = strings.Clone(m.Receiver)
+			mounts[i] = m
+		}
+		f.JSMounts = mounts
+	}
 	return f
 }

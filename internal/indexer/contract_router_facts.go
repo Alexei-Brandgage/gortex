@@ -36,7 +36,7 @@ func contractRouterSupported(file ContractFollowupFile, records []contracts.Cont
 	for _, record := range records {
 		if record.Type == contracts.ContractHTTP {
 			switch record.Meta["framework"] {
-			case "fastapi/flask", "flask", "express", "nestjs", "gin/echo/chi", "spring", "rails", "laravel", "axum", "fiber", "vapor", "actix":
+			case "fastapi/flask", "flask", "express", "fastify", "nestjs", "gin/echo/chi", "spring", "rails", "laravel", "axum", "fiber", "vapor", "actix":
 				return true
 			}
 		}
