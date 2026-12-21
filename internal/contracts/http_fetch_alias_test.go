@@ -44,9 +44,9 @@ func TestFetchAliasCalls(t *testing.T) {
 };
 module.exports = { createItemsClient };
 `,
-			// A call with `method:` also yields the GET fallback, exactly
-			// as the same call written as fetch(...) does.
-			want: []string{"http::GET::/api/items", "http::GET::/api/items", "http::POST::/api/items"},
+			// The `method:` call yields only its POST: the explicit-method
+			// pattern claims the call site, exactly as for fetch(...).
+			want: []string{"http::GET::/api/items", "http::POST::/api/items"},
 		},
 		{
 			name: "nullish fallback to fetch in TypeScript (no fetch( call in the file)",
@@ -58,7 +58,7 @@ export async function getToken(opts: TokenOptions) {
   return res.json();
 }
 `,
-			want: []string{"http::GET::/oauth/token", "http::POST::/oauth/token"},
+			want: []string{"http::POST::/oauth/token"},
 		},
 		{
 			name: "plain alias of globalThis.fetch",
@@ -76,7 +76,7 @@ export async function getToken(opts: TokenOptions) {
 			name: "destructured parameter default",
 			file: "src/orders.ts",
 			src:  "export const cancel = async (id: string, { fetcher = fetch }: Deps = {}) => {\n  return fetcher(`/api/orders/${id}`, { method: 'DELETE' });\n};\n",
-			want: []string{"http::DELETE::/api/orders/{p1}", "http::GET::/api/orders/{p1}"},
+			want: []string{"http::DELETE::/api/orders/{p1}"},
 		},
 
 		// Negative cases.
