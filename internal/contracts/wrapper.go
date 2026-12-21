@@ -136,6 +136,11 @@ func inlineWrappers(reg *Registry, g WrapperGraph, read SourceReader, allowedFil
 			if wrapperNode == nil {
 				continue
 			}
+			// Which caller arguments carry the URL and the method.
+			shape := defaultWrapperShape()
+			if wsrc, ok := read(wrapperNode); ok {
+				shape = analyzeWrapperShape(wsrc, wrapperNode, w.CallLine, w.Inner)
+			}
 			for _, edge := range incomingByWrapper[w.SymbolID] {
 				if edge == nil || edge.Kind != graph.EdgeCalls {
 					continue
@@ -148,7 +153,7 @@ func inlineWrappers(reg *Registry, g WrapperGraph, read SourceReader, allowedFil
 				if !ok {
 					continue
 				}
-				arg := extractFirstCallArg(src, edge.Line, wrapperNode.Name, caller.Language)
+				arg := extractWrapperCallArg(src, edge.Line, wrapperNode.Name, caller.Language, shape)
 				switch arg.Kind {
 				case argLiteral:
 					if allowedFiles != nil {
@@ -204,7 +209,7 @@ func inlineWrappers(reg *Registry, g WrapperGraph, read SourceReader, allowedFil
 				case argBareParam:
 					if !seen[caller.ID] {
 						seen[caller.ID] = true
-						next = append(next, wrapperInfo{SymbolID: caller.ID, BaseDropped: w.BaseDropped})
+						next = append(next, wrapperInfo{SymbolID: caller.ID, BaseDropped: w.BaseDropped, CallLine: edge.Line, Inner: shape})
 					}
 				}
 			}
@@ -220,6 +225,12 @@ type wrapperInfo struct {
 	// BaseDropped: the wrapper prefixes an unresolved base to the path it
 	// forwards, so its callers' literal paths lack that base's prefix.
 	BaseDropped bool
+	// CallLine is the line, inside the wrapper, of the call it forwards
+	// to: the seeding fetch, or the next wrapper in the chain.
+	CallLine int
+	// Inner is the shape of the function called at CallLine (the default
+	// shape for a fetch).
+	Inner wrapperShape
 }
 
 func enrichInlinedWrapperContractWithFileNodes(c *Contract, caller *graph.Node, src []byte, fileNodes []*graph.Node) {
@@ -251,7 +262,7 @@ func seedWrappers(reg *Registry) []wrapperInfo {
 		if !isWrapperPath(path) {
 			continue
 		}
-		out = append(out, wrapperInfo{SymbolID: c.SymbolID, BaseDropped: IsBaseDropped(c)})
+		out = append(out, wrapperInfo{SymbolID: c.SymbolID, BaseDropped: IsBaseDropped(c), CallLine: c.Line, Inner: defaultWrapperShape()})
 	}
 	return out
 }

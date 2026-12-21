@@ -27,10 +27,18 @@ func WrapperCallSiteInputs(src []byte, language string, calls []CallSite) []stri
 			continue
 		}
 		arg := extractFirstCallArg(src, call.Line, name, language)
-		if arg.Kind != argLiteral {
+		// The wrapper may read its URL from a later argument (see
+		// wrapperShape), so key on the whole argument list whenever any
+		// argument is a literal, not only the first.
+		args := callArgsAtLine(src, call.Line)
+		anyLiteral := arg.Kind == argLiteral
+		for _, a := range args {
+			anyLiteral = anyLiteral || isQuoted(a)
+		}
+		if !anyLiteral {
 			continue
 		}
-		out = append(out, strings.Join([]string{strconv.Itoa(call.Line), name, arg.Method, arg.Value}, "\x00"))
+		out = append(out, strings.Join([]string{strconv.Itoa(call.Line), name, arg.Method, arg.Value, strings.Join(args, "\x01")}, "\x00"))
 	}
 	slices.Sort(out)
 	return slices.Compact(out)

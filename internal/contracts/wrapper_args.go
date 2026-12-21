@@ -43,6 +43,12 @@ type extractedArg struct {
 // identifier-name shape, which defaults to the same pattern across
 // the languages we target.
 func extractFirstCallArg(src []byte, line int, wrapperName, lang string) extractedArg {
+	return extractWrapperCallArg(src, line, wrapperName, lang, defaultWrapperShape())
+}
+
+// extractWrapperCallArg is extractFirstCallArg for a wrapper whose URL and
+// method parameters sit at the positions shape records.
+func extractWrapperCallArg(src []byte, line int, wrapperName, lang string, shape wrapperShape) extractedArg {
 	if len(src) == 0 || wrapperName == "" || line <= 0 {
 		return extractedArg{}
 	}
@@ -73,6 +79,36 @@ func extractFirstCallArg(src []byte, line int, wrapperName, lang string) extract
 	argsText := string(src[argStart:end])
 
 	first, rest := splitFirstArg(argsText)
+	method := ""
+	if shape.PathIdx != 0 || shape.MethodIdx >= 0 {
+		args := splitWrapperArgs(argsText)
+		if shape.PathIdx >= len(args) {
+			return extractedArg{}
+		}
+		first = args[shape.PathIdx]
+		others := make([]string, 0, len(args))
+		for i, a := range args {
+			if i != shape.PathIdx && i != shape.MethodIdx {
+				others = append(others, a)
+			}
+		}
+		rest = strings.Join(others, ", ")
+		if shape.MethodIdx >= 0 {
+			if shape.MethodIdx < len(args) {
+				if v := strings.ToUpper(unquote(args[shape.MethodIdx])); isQuoted(args[shape.MethodIdx]) && httpVerbs[v] {
+					method = v
+				}
+			} else {
+				method = shape.MethodDefault
+			}
+		}
+	}
+	if method == "" {
+		method = findMethodProperty(rest)
+	}
+	if method == "" && shape.MethodIdx < 0 {
+		method = shape.MethodDefault
+	}
 	kind := classifyArg(first, lang)
 	value := unquoteIfLiteral(first)
 	if isJSFamilyLang(lang) {
@@ -98,7 +134,7 @@ func extractFirstCallArg(src []byte, line int, wrapperName, lang string) extract
 	return extractedArg{
 		Kind:   kind,
 		Value:  value,
-		Method: findMethodProperty(rest),
+		Method: method,
 	}
 }
 

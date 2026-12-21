@@ -20,13 +20,14 @@ func TestWrapperCalleeName(t *testing.T) {
 	}
 }
 
-func TestWrapperCallSiteInputsKeepsOnlyLiteralArguments(t *testing.T) {
+func TestWrapperCallSiteInputsKeepsCallsWithLiteralArguments(t *testing.T) {
 	src := []byte("function load(id, p) {\n" +
 		"  request('/api/items');\n" +
 		"  request(`/api/items/${id}`, { method: 'DELETE' });\n" +
 		"  request(p);\n" +
 		"  request(build(id));\n" +
 		"  other();\n" +
+		"  request(m, '/api/orders');\n" +
 		"}\n")
 	calls := []CallSite{
 		{Target: "unresolved::request", Line: 2},
@@ -34,13 +35,15 @@ func TestWrapperCallSiteInputsKeepsOnlyLiteralArguments(t *testing.T) {
 		{Target: "unresolved::request", Line: 4},
 		{Target: "unresolved::request", Line: 5},
 		{Target: "unresolved::other", Line: 6},
+		{Target: "unresolved::request", Line: 7}, // literal in a later argument
 		{Target: "unresolved::request", Line: 2}, // a duplicate edge
 		{Target: "unresolved::request", Line: 0}, // no line
 	}
 	got := WrapperCallSiteInputs(src, "javascript", calls)
 	require.Equal(t, []string{
-		"2\x00request\x00\x00/api/items",
-		"3\x00request\x00DELETE\x00/api/items/${id}",
+		"2\x00request\x00\x00/api/items\x00'/api/items'",
+		"3\x00request\x00DELETE\x00/api/items/${id}\x00`/api/items/${id}`\x01{ method: 'DELETE' }",
+		"7\x00request\x00\x00m\x00m\x01'/api/orders'",
 	}, got)
 }
 
