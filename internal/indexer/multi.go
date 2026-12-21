@@ -6079,9 +6079,9 @@ func (mi *MultiIndexer) reconcileContractEdgesTracked() (changed bool, added int
 			Origin:          graph.OriginASTResolved,
 			CrossRepo:       m.CrossRepo,
 		}
-		if m.Match == contracts.MatchSuffix {
-			matchEdge.Confidence, matchEdge.ConfidenceLabel = 0.6, "INFERRED"
-			matchEdge.Meta = map[string]any{"match": contracts.MatchSuffix}
+		if conf, ok := contracts.SuffixMatchConfidence(m.Match); ok {
+			matchEdge.Confidence, matchEdge.ConfidenceLabel = conf, "INFERRED"
+			matchEdge.Meta = map[string]any{"match": m.Match}
 		}
 		reconcileEdges = append(reconcileEdges, matchEdge)
 		added++

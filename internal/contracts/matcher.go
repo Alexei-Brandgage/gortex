@@ -23,6 +23,23 @@ type CrossLink struct {
 // MatchSuffix marks a CrossLink made by joinBaseDroppedSuffix.
 const MatchSuffix = "suffix"
 
+// MatchSuffixAffinity marks a suffix link whose candidates were ambiguous
+// and were narrowed to one by the consumer repo's other suffix links (same
+// provider repo, same dropped prefix). Weaker evidence than MatchSuffix.
+const MatchSuffixAffinity = "suffix-affinity"
+
+// SuffixMatchConfidence returns the edge confidence for a suffix-made link
+// and whether the link was made by suffix at all.
+func SuffixMatchConfidence(match string) (float64, bool) {
+	switch match {
+	case MatchSuffix:
+		return 0.6, true
+	case MatchSuffixAffinity:
+		return 0.5, true
+	}
+	return 0, false
+}
+
 // MatchResult holds the output of a matching pass.
 type MatchResult struct {
 	Matched         []CrossLink `json:"matched"`

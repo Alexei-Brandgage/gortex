@@ -21,6 +21,8 @@ var genericSuffixSegments = map[string]bool{
 // consumer's path on a segment boundary. Ambiguity pairs nothing. Consumers
 // with a literal or resolved base never take part, nor do paths with no
 // literal segment or one generic segment. The link carries Match=MatchSuffix.
+// Ambiguous consumers get a second chance through repo affinity (see below),
+// carrying Match=MatchSuffixAffinity.
 func joinBaseDroppedSuffix(result *MatchResult, providers []Contract) {
 	type scopeKey struct{ workspace, project, method string }
 	type candidate struct {
@@ -59,6 +61,40 @@ func joinBaseDroppedSuffix(result *MatchResult, providers []Contract) {
 	}
 	paired := make(map[int]bool)
 	unorphan := make(map[scopeKey]map[string]bool)
+	// affinity records, per consumer repo and scope, which (provider repo,
+	// dropped prefix) pairs its unique suffix links went to. It narrows an
+	// ambiguous consumer in the second phase: a repo whose `${apiUrl}/whoami`
+	// uniquely hit service S at `/api/whoami` most likely means S's
+	// `/api/shows` for `${apiUrl}/shows`, not another service's
+	// `/api/badge/shows`.
+	type affinityKey struct{ repo, workspace, project string }
+	type provPrefix struct{ repo, prefix string }
+	affinity := make(map[affinityKey]map[provPrefix]bool)
+	type pending struct {
+		i     int
+		path  string
+		cands []*candidate
+	}
+	var ambiguous []pending
+
+	link := func(i int, c Contract, method, id string, provs []Contract, match string) {
+		for _, p := range provs {
+			result.Matched = append(result.Matched, CrossLink{
+				ContractID: id,
+				Provider:   p,
+				Consumer:   c,
+				CrossRepo:  p.RepoPrefix != c.RepoPrefix,
+				Match:      match,
+			})
+		}
+		paired[i] = true
+		sk := scopeKey{c.EffectiveWorkspace(), c.EffectiveProject(), method}
+		if unorphan[sk] == nil {
+			unorphan[sk] = make(map[string]bool)
+		}
+		unorphan[sk][id] = true
+	}
+
 	for i, c := range result.OrphanConsumers {
 		if c.Type != ContractHTTP || !IsBaseDropped(c) {
 			continue
@@ -70,37 +106,70 @@ func joinBaseDroppedSuffix(result *MatchResult, providers []Contract) {
 		if index == nil {
 			build()
 		}
-		var hit *candidate
-		ambiguous := false
-		for j := range index[scopeKey{c.EffectiveWorkspace(), c.EffectiveProject(), method}] {
-			cand := &index[scopeKey{c.EffectiveWorkspace(), c.EffectiveProject(), method}][j]
+		var cands []*candidate
+		sk := scopeKey{c.EffectiveWorkspace(), c.EffectiveProject(), method}
+		for j := range index[sk] {
+			cand := &index[sk][j]
 			if len(cand.path) <= len(path) || !strings.HasSuffix(cand.path, path) {
 				continue
 			}
-			if hit != nil && hit.id != cand.id {
-				ambiguous = true
-				break
-			}
-			hit = cand
+			cands = append(cands, cand)
 		}
-		if hit == nil || ambiguous {
+		switch len(cands) {
+		case 0:
+			continue
+		case 1:
+			hit := cands[0]
+			link(i, c, method, hit.id, hit.provs, MatchSuffix)
+			ak := affinityKey{c.RepoPrefix, c.EffectiveWorkspace(), c.EffectiveProject()}
+			if affinity[ak] == nil {
+				affinity[ak] = make(map[provPrefix]bool)
+			}
+			prefix := strings.TrimSuffix(hit.path, path)
+			for _, p := range hit.provs {
+				if p.RepoPrefix != c.RepoPrefix {
+					affinity[ak][provPrefix{p.RepoPrefix, prefix}] = true
+				}
+			}
+		default:
+			ambiguous = append(ambiguous, pending{i: i, path: path, cands: cands})
+		}
+	}
+
+	// Second phase: an ambiguous consumer pairs when exactly one candidate
+	// route is served by a provider repo its own repo already reaches with
+	// the same dropped prefix. Links made here are not used as evidence.
+	for _, a := range ambiguous {
+		c := result.OrphanConsumers[a.i]
+		ev := affinity[affinityKey{c.RepoPrefix, c.EffectiveWorkspace(), c.EffectiveProject()}]
+		if len(ev) == 0 {
 			continue
 		}
-		for _, p := range hit.provs {
-			result.Matched = append(result.Matched, CrossLink{
-				ContractID: hit.id,
-				Provider:   p,
-				Consumer:   c,
-				CrossRepo:  p.RepoPrefix != c.RepoPrefix,
-				Match:      MatchSuffix,
-			})
+		var hit *candidate
+		var hitProvs []Contract
+		unique := true
+		for _, cand := range a.cands {
+			prefix := strings.TrimSuffix(cand.path, a.path)
+			var provs []Contract
+			for _, p := range cand.provs {
+				if ev[provPrefix{p.RepoPrefix, prefix}] {
+					provs = append(provs, p)
+				}
+			}
+			if len(provs) == 0 {
+				continue
+			}
+			if hit != nil {
+				unique = false
+				break
+			}
+			hit, hitProvs = cand, provs
 		}
-		paired[i] = true
-		sk := scopeKey{c.EffectiveWorkspace(), c.EffectiveProject(), method}
-		if unorphan[sk] == nil {
-			unorphan[sk] = make(map[string]bool)
+		if hit == nil || !unique {
+			continue
 		}
-		unorphan[sk][hit.id] = true
+		method, _, _ := splitHTTPContractID(c.ID)
+		link(a.i, c, method, hit.id, hitProvs, MatchSuffixAffinity)
 	}
 	if len(paired) == 0 {
 		return
