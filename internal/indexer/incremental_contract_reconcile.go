@@ -315,6 +315,17 @@ func contractLinkBridgeGroup(link contracts.CrossLink) bridgeGroupKey {
 }
 
 func contractMatchEdge(link contracts.CrossLink) *graph.Edge {
+	if link.Match == contracts.MatchSuffix {
+		// Paired by path suffix across a base URL the repo does not hold.
+		edge := exactContractMatchEdge(link)
+		edge.Confidence, edge.ConfidenceLabel = 0.6, "INFERRED"
+		edge.Meta["match"] = contracts.MatchSuffix
+		return edge
+	}
+	return exactContractMatchEdge(link)
+}
+
+func exactContractMatchEdge(link contracts.CrossLink) *graph.Edge {
 	return &graph.Edge{
 		From:            link.Consumer.SymbolID,
 		To:              link.Provider.SymbolID,

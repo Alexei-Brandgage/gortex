@@ -854,6 +854,7 @@ func (h *HTTPExtractor) extract(
 			}
 			if pat.role == RoleConsumer {
 				stampHTTPClientHost(meta, consumerHost)
+				stampBaseDropped(meta, path)
 			}
 			// Preserve the developer-written parameter names alongside
 			// the positional path (e.g. "/v1/sessions/{id}" exposes

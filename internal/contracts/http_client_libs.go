@@ -294,6 +294,7 @@ func (h *HTTPExtractor) detectClientLibConsumers(
 			Confidence: 0.9,
 		}
 		stampHTTPClientHost(c.Meta, host)
+		stampBaseDropped(c.Meta, path)
 		if len(origNames) > 0 {
 			c.Meta["path_param_names"] = origNames
 		}

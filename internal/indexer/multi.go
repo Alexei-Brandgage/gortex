@@ -6020,7 +6020,7 @@ func (mi *MultiIndexer) reconcileContractEdgesTracked() (changed bool, added int
 		if m.Provider.SymbolID == m.Consumer.SymbolID {
 			continue
 		}
-		reconcileEdges = append(reconcileEdges, &graph.Edge{
+		matchEdge := &graph.Edge{
 			From:            m.Consumer.SymbolID,
 			To:              m.Provider.SymbolID,
 			Kind:            graph.EdgeMatches,
@@ -6030,7 +6030,12 @@ func (mi *MultiIndexer) reconcileContractEdgesTracked() (changed bool, added int
 			ConfidenceLabel: "EXTRACTED",
 			Origin:          graph.OriginASTResolved,
 			CrossRepo:       m.CrossRepo,
-		})
+		}
+		if m.Match == contracts.MatchSuffix {
+			matchEdge.Confidence, matchEdge.ConfidenceLabel = 0.6, "INFERRED"
+			matchEdge.Meta = map[string]any{"match": contracts.MatchSuffix}
+		}
+		reconcileEdges = append(reconcileEdges, matchEdge)
 		added++
 
 		// Materialise the broker topic node + producer/consumer

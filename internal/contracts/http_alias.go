@@ -152,6 +152,7 @@ func (h *HTTPExtractor) detectClientAliasConsumers(
 				"alias":     alias,
 			}
 			stampHTTPClientHost(meta, host)
+			stampBaseDropped(meta, path)
 			if len(origNames) > 0 {
 				meta["path_param_names"] = origNames
 			}
